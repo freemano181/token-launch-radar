@@ -21,8 +21,19 @@ h1{font-size:24px;letter-spacing:.06em;margin:0}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--line);border-top:0;padding:7px 12px;border-radius:0 0 8px 8px}
 .filters input,.filters select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:14px}
 .filters input{flex:1;min-width:180px}
-.check{color:var(--mut);font-size:14px;display:flex;gap:6px;align-items:center}
+.check{color:var(--mut);font-size:14px;display:flex;gap:6px;align-items:center;white-space:nowrap}
 .count{margin-left:auto;color:var(--mut);font-size:13px}
+.wi{display:flex;gap:12px;align-items:center;flex-wrap:wrap;color:var(--mut);font-size:13px}
+.wi label{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.wi input[type=range]{width:90px}
+.wi output{color:var(--acc);font-weight:700;font-variant-numeric:tabular-nums}
+.wi-count{color:var(--acc);font-weight:700;white-space:nowrap}
+.exp{display:flex;gap:6px}
+.exp button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px 10px;cursor:pointer;font-size:13px;font-weight:700}
+.exp button:hover{border-color:var(--acc);color:var(--acc)}
+.bestplans{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--acc2);border-radius:0 8px 8px 0;padding:6px 12px;font-size:13px;margin:0 0 8px}
+.bestplans b{color:var(--acc2)}
+.valid p.formula{color:var(--mut)}
 main{margin-top:10px}
 .valid{background:#1a2742;border-left:3px solid var(--acc);padding:6px 12px;border-radius:0 8px 8px 0;margin:0 0 8px;font-size:13px;line-height:1.4}
 .valid p{margin:1px 0;color:var(--txt)}
