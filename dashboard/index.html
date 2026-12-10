@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#board">Skip to the board</a>
+<header class="top">
+  <div class="brand"><span class="dot"></span><div><h1>TOKEN LAUNCH RADAR</h1><p class="sub">Which pre-token protocol is worth farming next — and what to do about it.</p></div></div>
+  <div class="stats" id="stats"></div>
+</header>
+<nav class="tabs" id="tabs" aria-label="Views">
+  <button data-tab="board" class="on">Board</button>
+  <button data-tab="detail">Detail</button>
+  <button data-tab="live">Live tokens</button>
+  <button data-tab="ledger">Ledger · all 758</button>
+  <button data-tab="method">Method &amp; validation</button>
+  <button data-tab="sandbox">Farm sandbox</button>
+</nav>
+<section class="filters" id="filters">
+  <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search protocols">
+  <select id="fcat" aria-label="Category"><option value="all">All categories</option></select>
+  <select id="fchain" aria-label="Chain"><option value="all">All chains</option></select>
+  <select id="ftier" aria-label="Tier"><option value="all">Watchlist + early</option><option value="watchlist">Watchlist only</option><option value="early">Early only</option></select>
+  <select id="fverdict" aria-label="Farm verdict"><option value="all">Any verdict</option><option>FARM NOW</option><option>MARGINAL</option><option>SKIP</option></select>
+  <label class="check"><input type="checkbox" id="fwatch"> Watchlist only</label>
+  <span class="count" id="count"></span>
+</section>
+<main id="board" tabindex="-1"></main>
+<footer class="foot" id="foot"></footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
