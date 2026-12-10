@@ -4,32 +4,38 @@ html{background:var(--bg);color:var(--txt);font:15px/1.5 system-ui,-apple-system
 body{margin:0 auto;max-width:1440px;padding:0 20px 40px}
 a{color:var(--acc)}
 .skip{position:absolute;left:-999px}.skip:focus{left:8px;top:8px;background:var(--acc);color:#111;padding:6px 10px}
-.top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;justify-content:space-between;padding:22px 0 12px;border-bottom:2px solid var(--acc)}
+.top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;justify-content:space-between;padding:14px 0 8px;border-bottom:2px solid var(--acc)}
 .brand{display:flex;gap:12px;align-items:center}
 .dot{width:16px;height:16px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 5px #f5b94233}
-h1{font-size:26px;letter-spacing:.06em;margin:0}
-.sub{margin:2px 0 0;color:var(--mut);font-size:14px}
+h1{font-size:24px;letter-spacing:.06em;margin:0}
+.sub{margin:2px 0 0;color:var(--mut);font-size:13px}
 .stats{display:flex;gap:8px;flex-wrap:wrap}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px;text-align:center}
-.stat b{display:block;font-size:18px;color:var(--acc)}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px 10px;text-align:center}
+.stat b{display:block;font-size:17px;color:var(--acc)}
 .stat span{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 0}
-.tabs button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px 8px 0 0;padding:9px 14px;cursor:pointer;font-size:14px}
+.integrity{margin:8px 0 0;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:0 8px 8px 0;padding:6px 12px;font-size:13px;color:var(--mut)}
+.integrity b{color:var(--acc)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 0}
+.tabs button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px 8px 0 0;padding:7px 12px;cursor:pointer;font-size:14px}
 .tabs button.on{background:var(--acc);color:#14100a;border-color:var(--acc);font-weight:700}
-.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--line);border-top:0;padding:10px 12px;border-radius:0 0 8px 8px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--line);border-top:0;padding:7px 12px;border-radius:0 0 8px 8px}
 .filters input,.filters select{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:14px}
 .filters input{flex:1;min-width:180px}
 .check{color:var(--mut);font-size:14px;display:flex;gap:6px;align-items:center}
 .count{margin-left:auto;color:var(--mut);font-size:13px}
-main{margin-top:14px}
-table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:8px;overflow:hidden}
-th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+main{margin-top:10px}
+.valid{background:#1a2742;border-left:3px solid var(--acc);padding:6px 12px;border-radius:0 8px 8px 0;margin:0 0 8px;font-size:13px;line-height:1.4}
+.valid p{margin:1px 0;color:var(--txt)}
+.valid p.hint{color:var(--mut)}
+.valid b{color:var(--acc)}
+table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:8px;overflow:hidden;font-size:13.5px;line-height:1.35}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);white-space:nowrap}
 th.sort{cursor:pointer}th.sort:hover{color:var(--acc)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tbody tr{cursor:pointer}tbody tr:hover{background:#182642}
 tbody tr.sel{background:#1d2f52}
-.name{font-weight:650}.slug{color:var(--dim);font-size:12px}
+.name{font-weight:650}.slug{display:inline;color:var(--dim);font-size:11px;margin-left:6px}
 .pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:700;white-space:nowrap}
 .pill.FARMNOW{background:#123f31;color:#5ee0ae}.pill.MARGINAL{background:#4a3a10;color:#f5c95c}.pill.SKIP{background:#47231f;color:#f0927f}
 .pill.watch{background:#2a2113;color:var(--acc);border:1px solid #6b5518}

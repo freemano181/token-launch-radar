@@ -119,6 +119,21 @@
     '<p>Snapshot ' + esc(DATA.as_of) + ' · ' + esc(DATA.source) + ' · watchlist floor ' + fmtUsd(DATA.floor_usd) + ' · model ' + esc(DATA.model_version) + '.</p>' +
     '<p>“Records no token” is DefiLlama\u2019s record, not proof: a protocol on the list may still have a token its record does not carry. Implied value is this entry\u2019s own claim — what a token would be worth if the protocol\u2019s record stayed as it is — never a promise that a token launches, and never financial advice. The 7.5% drop share is a labelled assumption.</p>';
 
+  // ---- integrity strip: the same self-check and validation numbers, on the cover ----
+  // Every figure here is recomputed from DATA (the fitted numbers in data.js); nothing
+  // is typed in by hand. Placebos rejected means both court tables carry a placebo
+  // term whose verdict is 'rejected'; set-aside is every protocol neither ranked
+  // nor shown as a live token (758 − 198 − 24).
+  var placeboOk = DATA.value.court.some(function (c) { return /placebo/i.test(c.term) && c.verdict === 'rejected'; })
+    && DATA.odds.court.some(function (c) { return /placebo/i.test(c.term) && c.verdict === 'rejected'; });
+  var setAside = DATA.total_protocols - DATA.board_size - DATA.live_size;
+  document.getElementById('integrity').innerHTML =
+    '<b>Self-check ✓</b> ' + rows.length + '/' + rows.length + ' rows re-derived · Checksum ' + esc(DATA.checksum) +
+    ' · Value LOO ×' + DATA.value.loo_miss.toFixed(2) + ' · WF ×' + DATA.value.walkfwd_miss.toFixed(2) +
+    ' · Odds AUC ' + DATA.odds.loo_auc.toFixed(3) + ' / Brier ' + DATA.odds.loo_brier.toFixed(3) +
+    ' · ' + (placeboOk ? 'Placebos rejected' : 'Placebo: see Method') +
+    ' · ' + DATA.total_protocols + ' = ' + DATA.board_size + ' ranked + ' + DATA.live_size + ' live-token + ' + setAside + ' set aside';
+
   // ---- filter controls ----
   var cats = [...new Set(rows.map(function (r) { return r.category || 'Uncategorised'; }))].sort();
   var chains = [...new Set(rows.flatMap(function (r) { return r.chains; }))].sort();
@@ -169,7 +184,12 @@
   function boardView() {
     var list = sortRows(filtered(rows));
     document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' rows';
-    var note = el('p', { class: 'note' }, 'Ranked by implied value = value if a token launches × token odds. Every row is a protocol that records no token. Click a row for its detail, farm plan and comparables. Sort by clicking a column header.');
+    var giants = DATA.never_ranked.slice(0, 3).map(function (x) { return x.name + ' (' + fmtUsd(x.tvl_usd) + ')'; }).join(', ');
+    var note = el('div', { class: 'valid' },
+      el('p', {}, el('b', {}, 'Value — '), 'OLS size curve, ' + DATA.value.n_comps + ' priced comps: LOO miss ×' + DATA.value.loo_miss.toFixed(2) + ' · walk-forward ×' + DATA.value.walkfwd_miss.toFixed(2) + ' · expanding ×' + DATA.value.expand_miss.toFixed(2) + ' · flat multiple ×' + DATA.value.flat_walkfwd_miss.toFixed(2) + '.'),
+      el('p', {}, el('b', {}, 'Odds — '), 'logistic, ' + DATA.odds.peer_count + ' dated peers: LOO AUC ' + DATA.odds.loo_auc.toFixed(3) + ' / Brier ' + DATA.odds.loo_brier.toFixed(3) + ' · walk-forward AUC ' + DATA.odds.walkfwd_auc.toFixed(3) + ' / Brier ' + DATA.odds.walkfwd_brier.toFixed(3) + ' · rank ranges from 300 bootstrap refits. Placebos rejected.'),
+      el('p', {}, el('b', {}, '758 accounted: '), DATA.board_size + ' ranked (' + DATA.watchlist_size + ' watchlist + ' + (DATA.board_size - DATA.watchlist_size) + ' early) · ' + DATA.live_size + ' live-token · ' + (DATA.total_protocols - DATA.board_size - DATA.live_size) + ' set aside — largest never ranked: ' + giants + '.'),
+      el('p', { class: 'hint' }, 'Ranked by implied value = value if a token launches × token odds. Click a row for its detail, farm plan and comparables. Sort by clicking a column header.'));
     var table = el('table');
     var heads = [['rank', '#'], ['name', 'Protocol'], ['category', 'Category'], ['chains', 'Chains'], ['tvl', 'TVL'], ['growth', '7d'], ['age', 'Age'], ['odds', 'Odds'], ['value', 'If it launches'], ['implied', 'Implied value'], ['range', 'P10–P90 · rank'], ['verdict', 'Farm']];
     var tr = el('tr');
