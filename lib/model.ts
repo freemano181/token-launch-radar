@@ -1145,7 +1145,7 @@ export interface RadarData {
   watchlist_size: number; board_size: number; early_size: number; live_size: number;
   total_protocols: number; total_implied_usd: number; checksum: string;
   plan: typeof PLAN; value: ValueValidation; odds: OddsValidation;
-  fit: { value_beta: number[]; value_offsets: Record<string, number>; odds_beta: number[]; odds_offsets: Record<string, number> };
+  fit: { value_beta: number[]; value_offsets: Record<string, number>; value_group_offsets: Record<string, number>; odds_beta: number[]; odds_offsets: Record<string, number> };
   exit_drop_pct: number; rows: RadarRow[]; live: LiveRow[]; ledger: LedgerRow[];
   audit: Record<string, number>; never_ranked: { name: string; tvl_usd: number }[];
 }
@@ -1240,6 +1240,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     seenValueCats.add(c.category);
     const probe = comps.find((x) => x.category === c.category)!;
     valueOffsets[c.category] = round4(valueFit.offset(probe));
+  }
+  // Group offsets for categories with no priced comps of their own: the
+  // board prices those rows with the super-category fallback (see
+  // valueOffset), so the dashboard needs the same numbers to re-derive
+  // them — without these, the page's self-check disagrees with board.json
+  // on exactly those rows (5 of 198 in radar-10).
+  const valueGroupOffsets: Record<string, number> = {};
+  for (const groupName of Object.keys(SUPER_CATEGORIES)) {
+    const probe = { category: '___unseen___', group: groupName } as CompFeat;
+    valueGroupOffsets[groupName] = round4(valueFit.offset(probe));
   }
 
   const board: BoardRow[] = scored.map((s, i) => {
@@ -1345,7 +1355,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live_size: live.length, total_protocols: snapshot.protocols.length,
     total_implied_usd: totalImplied, checksum: boardChecksum(board),
     plan: PLAN, value: valueVal, odds: oddsVal,
-    fit: { value_beta: valueFit.beta.map(round4), value_offsets: valueOffsets, odds_beta: oddsFit.beta.map(round4), odds_offsets: oddsVal.category_offsets },
+    fit: { value_beta: valueFit.beta.map(round4), value_offsets: valueOffsets, value_group_offsets: valueGroupOffsets, odds_beta: oddsFit.beta.map(round4), odds_offsets: oddsVal.category_offsets },
     exit_drop_pct: round4(exitDropPct),
     rows: board.map((r) => ({
       rank: r.rank, slug: r.slug, name: r.name, category: r.category, chains: r.chains,
