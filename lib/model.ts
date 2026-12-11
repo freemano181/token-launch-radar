@@ -520,6 +520,7 @@ export interface ValueValidation {
   flat_walkfwd_miss: number; loo_errors: number[];
   range: { p25: number; p75: number; p10: number; p90: number; wf_inside_50: number; wf_inside_80: number; wf_within_3x: number; loo_within_3x: number };
   slope: number; chains_coef: number; intercept: number; n_comps: number;
+  comps: { ltvl: number; lmcap: number; lchains: number }[];
 }
 
 function valueLooErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true): number[] {
@@ -691,6 +692,10 @@ export function validateValue(comps: CompFeat[]): ValueValidation {
     },
     slope: round4(fit.beta[1]!), chains_coef: round4(fit.beta[2]!), intercept: round4(fit.beta[0]!),
     n_comps: comps.length,
+    // The comps themselves, so the page can draw the fitted curve and refit
+    // the same OLS in the browser: the shipped coefficients are checkable
+    // from the page, not merely stated by it.
+    comps: comps.map((c) => ({ ltvl: round4(c.ltvl), lmcap: round4(c.lmcap), lchains: round4(c.lchains) })),
   };
 }
 
