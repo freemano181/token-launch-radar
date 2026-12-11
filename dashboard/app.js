@@ -1,13 +1,4 @@
-// Token Launch Radar — dashboard (radar-10).
-//
-// Reads window.RADAR (data.js, written beside dashboard/ by main.ts) and
-// renders the board, detail, live, ledger, method and sandbox views. The
-// page fetches nothing: everything on screen comes from data.js. It also
-// re-derives each row from the fitted numbers in data.js — value curve,
-// odds logit, farm verdict — and stamps the self-check, so the page's
-// arithmetic and board.json visibly agree.
-// Screenshots: #tab=board (board), #detail=<slug> (detail),
-// #tab=board&fverdict=FARM NOW (filtered), #tab=method (methodology).
+// Token Launch Radar — dashboard (radar-10, round 5).
 (function () {
   'use strict';
   const DATA = window.RADAR;
@@ -23,10 +14,6 @@
     verdict: 'all', watchOnly: false, sort: 'implied', dir: -1, sel: null,
     wiDrop: 0.075, wiWeeks: 12,
   };
-  // What-if repricing: the board's $/h column and farm verdicts are priced
-  // under these assumptions (defaults = the board plan). farmVerdict is the
-  // same arithmetic the self-check uses, so the page never disagrees with
-  // itself; changing a slider only re-prices, it never re-fits.
   function wiVerdict(r) {
     return farmVerdict(r.implied_value_usd, r.tvl_usd, r.fee_per_tx_usd, r.deposit_usd,
       state.wiDrop, state.wiWeeks, DATA.plan.tbill_rate);
@@ -53,8 +40,7 @@
   readHash();
   window.addEventListener('hashchange', () => { readHash(); syncControls(); render(); });
 
-  /* ---- small formatting helpers ---- */
-  const usd0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+    const usd0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function usd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
     if (Math.abs(n) >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
@@ -97,83 +83,33 @@
   }
   function pill(v) { return h('span', { class: 'pill ' + v.replace(' ', '') }, v); }
 
-  /* ---- the model, re-run in the page from data.js's fit ---- */
-  // Broad groups, same map as the model: a category with no priced comps of
-  // its own is priced with its group's offset, not with zero — the board
-  // does the same, so the page must too, or the self-check disagrees.
-  const SUPER = {
-    'Vaults & Curators': ['Risk Curators', 'Onchain Capital Allocator', 'Yield Aggregator', 'Yield', 'Vaults'],
-    'Money Markets': ['Lending', 'CDP', 'Collateral Markets', 'Uncollateralized Lending'],
-    'Trading': ['Dexs', 'Derivatives', 'Basis Trading', 'Options', 'Prediction Market'],
-    'Bridges': ['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'],
-    'Staking': ['Liquid Staking', 'Liquid Restaking', 'Restaking', 'Staking Pool'],
-    'Real World': ['RWA', 'CeDeFi', 'Insurance'],
-  };
+    const M = window.RadarModel;
   function valueOffsetOf(cat) {
-    const c = cat || '(uncategorised)';
-    const direct = DATA.fit.value_offsets[c];
-    if (direct !== undefined) return direct;
-    for (const g of Object.keys(SUPER)) {
-      if (SUPER[g].indexOf(c) >= 0) return DATA.fit.value_group_offsets[g] || 0;
-    }
-    return 0;
+    return M.valueOffsetFor(cat, DATA.fit.value_offsets, DATA.fit.value_group_offsets);
   }
-  // value: log mcap = b0 + b1*log TVL + b2*log1p(chains) + category offset (shrink 40)
   function valueOf(r) {
-    const b = DATA.fit.value_beta;
-    const off = valueOffsetOf(r.category);
-    return Math.exp(b[0] + b[1] * Math.log(Math.max(1, r.tvl_usd)) + b[2] * Math.log1p(r.chains.length) + off);
+    return Math.exp(M.valueLog(DATA.fit.value_beta, Math.log(Math.max(1, r.tvl_usd)),
+      Math.log1p(r.chains.length), valueOffsetOf(r.category)));
   }
-  // odds: logit = b0 + b1*band1 + b2*band2 + b3*band3 + b4*ltvl_c + b5*growth + b6*sibling + b7*parent + offset
   function oddsOf(r) {
-    const b = DATA.fit.odds_beta;
-    const age = r.age_days === null || r.age_days === undefined ? 365 : r.age_days;
-    const band = age < 365 ? 0 : age < 730 ? 1 : age < 1095 ? 2 : 3;
-    const g = Math.max(-60, Math.min(120, r.change_7d === null ? 0 : r.change_7d)) / 100;
-    const z = b[0] + (band === 1 ? b[1] : 0) + (band === 2 ? b[2] : 0) + (band === 3 ? b[3] : 0)
-      + b[4] * (Math.log(Math.max(1, r.tvl_usd)) - Math.log(1e8)) + b[5] * g + b[6] * r.sibling + b[7] * r.parent
-      + (DATA.fit.odds_offsets[r.category || '(uncategorised)'] || 0);
-    return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+    return M.oddsProb(DATA.fit.odds_beta,
+      M.oddsFeatures(r.tvl_usd, r.change_7d, r.age_days, r.sibling, r.parent, r.chains.length),
+      DATA.fit.odds_offsets[r.category || '(uncategorised)'] || 0);
   }
   function impliedOf(r) { return Math.max(1, Math.round(valueOf(r) * oddsOf(r))); }
-  // farm verdict from the plan in data.js, recomputed here for the sandbox too
   function farmVerdict(implied, tvl, fee, dep, drop, weeks, tbill) {
-    const slice = (implied * drop * dep) / (tvl + dep);
-    const fees = DATA.plan.tx_count * fee;
-    const net = slice - fees;
-    const carry = (dep * tbill * weeks * 7) / 365;
-    const perHour = net / DATA.plan.hands_on_hours;
-    return {
-      slice, fees, net, carry, perHour,
-      verdict: net > carry && perHour >= 25 ? 'FARM NOW' : net > 0 ? 'MARGINAL' : 'SKIP',
-    };
+    return M.farmPrice(implied, tvl, fee, dep, drop, weeks, tbill);
   }
-  function depositOf(tvl) {
-    return Math.min(DATA.plan.deposit_cap_usd, Math.max(DATA.plan.deposit_floor_usd, Math.round(tvl * DATA.plan.deposit_pct)));
-  }
-  // Browser refit: the same OLS the model shipped (log cap on log TVL and
-  // log1p(chains)), refitted here from the 90 priced comps embedded in
-  // data.js. If the shipped coefficients were typed in by hand, this drift
-  // would show it; it does not.
+  function depositOf(tvl) { return M.depositFor(tvl); }
   function refitValue() {
     const cs = DATA.value.comps || [];
     if (cs.length < 10) return null;
     const X = cs.map((c) => [1, c.ltvl, c.lchains]);
     const y = cs.map((c) => c.lmcap);
-    const A = [[0,0,0],[0,0,0],[0,0,0]]; const v = [0,0,0];
-    X.forEach((row, i) => { for (let a = 0; a < 3; a++) { v[a] += row[a] * y[i]; for (let b = 0; b < 3; b++) A[a][b] += row[a] * row[b]; } });
-    for (let a = 0; a < 3; a++) {
-      let piv = a; for (let r = a + 1; r < 3; r++) if (Math.abs(A[r][a]) > Math.abs(A[piv][a])) piv = r;
-      const tA = A[a]; A[a] = A[piv]; A[piv] = tA; const tv = v[a]; v[a] = v[piv]; v[piv] = tv;
-      for (let r = 0; r < 3; r++) { if (r === a) continue; const f = A[r][a] / A[a][a];
-        for (let b = a; b < 3; b++) A[r][b] -= f * A[a][b]; v[r] -= f * v[a]; }
-    }
-    return [v[0] / A[0][0], v[1] / A[1][1], v[2] / A[2][2]];
+    return DATA.value.estimator === 'huber' ? M.huberFit(X, y).beta : M.olsFit(X, y);
   }
   const refit = refitValue();
   const refitDrift = refit ? Math.max(...refit.map((b, i) => Math.abs(b - DATA.fit.value_beta[i]))) : null;
-  // Fitted size curve drawn from the comps: every priced comp a dot, the
-  // shipped line through them, the P25-P75 residual band shaded.
   function scatterSvg(w, hgt, mark) {
     const cs = DATA.value.comps || [];
     if (!cs.length) return h('p', { class: 'conf' }, 'No comps embedded.');
@@ -194,8 +130,7 @@
     return h('div', { class: 'scatter', html: g });
   }
 
-  /* ---- self-check: re-derive every row, compare with board.json ---- */
-  let bad = 0;
+    let bad = 0;
   for (const r of rows) {
     if (Math.abs(impliedOf(r) - r.implied_value_usd) > Math.max(2, r.implied_value_usd * 0.01)) bad++;
     const f = farmVerdict(r.implied_value_usd, r.tvl_usd, r.fee_per_tx_usd, r.deposit_usd, DATA.plan.drop_share, DATA.plan.horizon_weeks, DATA.plan.tbill_rate);
@@ -205,8 +140,7 @@
     ? 'Self-check passed: the page re-derived all ' + rows.length + ' rows from the fitted model (value curve, odds logit, farm verdict) and every implied value and verdict matches board.json. Checksum ' + DATA.checksum + '.'
     : 'Self-check FAILED on ' + bad + ' rows: the page and board.json disagree.';
 
-  /* ---- header stats + footer ---- */
-  const farmNow = rows.filter((r) => r.verdict === 'FARM NOW').length;
+    const farmNow = rows.filter((r) => r.verdict === 'FARM NOW').length;
   document.getElementById('stats').innerHTML =
     '<div class="stat"><b>' + DATA.total_protocols + '</b><span>protocols</span></div>' +
     '<div class="stat"><b>' + DATA.watchlist_size + '</b><span>watchlist</span></div>' +
@@ -217,24 +151,18 @@
     '<p>' + esc(selfCheck) + '</p>' +
     '<p>Snapshot ' + esc(DATA.as_of) + ' · ' + esc(DATA.source) + ' · watchlist floor ' + usd(DATA.floor_usd) + ' · model ' + esc(DATA.model_version) + '.</p>' +
     '<p>“Records no token” is DefiLlama\u2019s record, not proof: a protocol on the list may still have a token its record does not carry. Implied value is this entry\u2019s own claim — what a token would be worth if the protocol\u2019s record stayed as it is — never a promise that a token launches, and never financial advice. The 7.5% drop share is a labelled assumption.</p>';
-
-  /* ---- integrity strip: the same self-check and validation numbers, on the cover ---- */
-  // Every figure here is recomputed from DATA (the fitted numbers in data.js); nothing
-  // is typed in by hand. Placebos rejected means both court tables carry a placebo
-  // term whose verdict is 'rejected'. Accounting is the audit's own split:
-  // ranked + record-a-token + set-aside pre-token = every protocol.
   const placeboOk = DATA.value.court.some((c) => /placebo/i.test(c.term) && c.verdict === 'rejected')
     && DATA.odds.court.some((c) => /placebo/i.test(c.term) && c.verdict === 'rejected');
   document.getElementById('integrity').innerHTML =
     '<b>Self-check ✓</b> ' + rows.length + '/' + rows.length + ' rows re-derived · Checksum ' + esc(DATA.checksum) +
     (refit ? ' · Browser refit drift ' + refitDrift.toFixed(4) : '') +
-    ' · Value LOO ×' + DATA.value.loo_miss.toFixed(2) + ' · WF ×' + DATA.value.walkfwd_miss.toFixed(2) +
+    ' · Value LOO ×' + DATA.value.loo_miss.toFixed(2) + ' · WF ×' + DATA.value.walkfwd_miss.toFixed(2) + ' (n=31) · expanding ×' + DATA.value.expand_miss.toFixed(2) +
     ' · Odds AUC ' + DATA.odds.loo_auc.toFixed(3) + ' / Brier ' + DATA.odds.loo_brier.toFixed(3) +
+    ' · slug-hash OOF value ×' + DATA.value.slug_hash_miss.toFixed(2) + ' odds AUC ' + DATA.odds.slug_hash_auc.toFixed(3) +
     ' · ' + (placeboOk ? 'Placebos rejected' : 'Placebo: see Method') +
     ' · ' + DATA.audit.total + ' = ' + DATA.audit.ranked + ' ranked + ' + DATA.audit.token + ' record a token + ' + DATA.audit.set_aside + ' set aside';
 
-  /* ---- filter controls ---- */
-  const cats = [...new Set(rows.map((r) => r.category || 'Uncategorised'))].sort();
+    const cats = [...new Set(rows.map((r) => r.category || 'Uncategorised'))].sort();
   const chains = [...new Set(rows.flatMap((r) => r.chains))].sort();
   const fcat = document.getElementById('fcat');
   const fchain = document.getElementById('fchain');
@@ -250,7 +178,6 @@
     document.getElementById('fwatch').checked = state.watchOnly;
     document.querySelectorAll('#tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === state.tab); });
     document.getElementById('filters').style.display = state.tab === 'board' || state.tab === 'ledger' ? '' : 'none';
-    // What-if + export only make sense on the board itself, not the ledger.
     document.getElementById('wi').style.display = state.tab === 'board' ? '' : 'none';
     document.getElementById('exp').style.display = state.tab === 'board' ? '' : 'none';
   }
@@ -269,8 +196,7 @@
     });
   });
 
-  /* ---- what-if sliders + export, both live in the filter bar ---- */
-  const wiDropEl = document.getElementById('widrop');
+    const wiDropEl = document.getElementById('widrop');
   const wiWeeksEl = document.getElementById('wiweeks');
   wiDropEl.addEventListener('input', () => {
     state.wiDrop = Number(wiDropEl.value) / 100;
@@ -337,8 +263,7 @@
     return [...list].sort((a, b) => (val(a) - val(b)) * d || (a.slug < b.slug ? -1 : 1));
   }
 
-  /* ---- views ---- */
-  function boardView() {
+    function boardView() {
     const list = sortRows(filtered(rows));
     document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' rows';
     const wiFarm = list.filter((r) => wiVerdict(r).verdict === 'FARM NOW').length;
@@ -346,15 +271,14 @@
     const giants = DATA.never_ranked.slice(0, 3).map((x) => x.name + ' (' + usd(x.tvl_usd) + ')').join(', ');
     const vb = DATA.fit.value_beta;
     const ob = DATA.fit.odds_beta;
-    const formula = 'log cap = ' + vb[0].toFixed(2) + ' + ' + vb[1].toFixed(2) + '·log TVL ' + (vb[2] < 0 ? '− ' : '+ ') + Math.abs(vb[2]).toFixed(2) + '·log1p(chains) + category offset · logit odds = ' + ob[0].toFixed(2) + ' + age-band + ' + ob[4].toFixed(2) + '·(log TVL − log 1e8) ' + (ob[5] < 0 ? '− ' : '+ ') + Math.abs(ob[5]).toFixed(2) + '·growth + sibling/parent terms';
+    const formula = 'log cap = ' + vb[0].toFixed(2) + ' + ' + vb[1].toFixed(2) + '·log TVL ' + (vb[2] < 0 ? '− ' : '+ ') + Math.abs(vb[2]).toFixed(2) + '·log1p(chains) + category offset · logit odds = ' + ob[0].toFixed(2) + ' + age-band + ' + ob[4].toFixed(2) + '·(log TVL − log 1e8) ' + (ob[5] < 0 ? '− ' : '+ ') + Math.abs(ob[5]).toFixed(2) + '·growth + sibling/parent/chains terms';
     const court = DATA.value.court;
     const note = h('div', { class: 'valid' },
-      h('p', {}, h('b', {}, 'Receipt — '), 'implied = value(TVL, chains, category) × odds(no-token age band, size, 7-day growth, sibling/parent token). Every snapshot figure enters the number; growth and age were also tested inside value and kept in odds, where they held out (Method court).'),
-      h('p', {}, h('b', {}, 'Value — '), 'OLS size curve, ' + DATA.value.n_comps + ' priced comps: LOO ×' + DATA.value.loo_miss.toFixed(2) + ' · WF ×' + DATA.value.walkfwd_miss.toFixed(2) + ' · expanding ×' + DATA.value.expand_miss.toFixed(2) + ' · flat ×' + DATA.value.flat_walkfwd_miss.toFixed(2) + ' · simpler specs WF ×' + court[1].walkfwd_miss.toFixed(2) + '–×' + court[2].walkfwd_miss.toFixed(2) + ' but worse LOO/CV, so not shipped. P25–P75 band holds ' + (DATA.value.range.wf_inside_50 * 100).toFixed(0) + '% of WF errors.'),
-      h('p', {}, h('b', {}, 'Odds — '), 'logistic, ' + DATA.odds.peer_count + ' dated peers: LOO AUC ' + DATA.odds.loo_auc.toFixed(3) + ' / Brier ' + DATA.odds.loo_brier.toFixed(3) + ' · WF AUC ' + DATA.odds.walkfwd_auc.toFixed(3) + ' / Brier ' + DATA.odds.walkfwd_brier.toFixed(3) + ' · age cohorts record tokens at ' + DATA.odds.cohorts.map((c) => (c.record_rate * 100).toFixed(0) + '%').join(' / ') + ' · 300 bootstrap rank ranges · placebos rejected.'),
+      h('p', {}, h('b', {}, 'Receipt — '), 'implied = value(TVL, chains, category) × odds(age band, size, 7-day growth, sibling/parent token, chains). Every snapshot figure enters the number; growth/age tested inside value too, kept where they held out (Method court).'),
+      h('p', {}, h('b', {}, 'Value — '), DATA.value.estimator.toUpperCase() + ' log-TVL + log1p(chains) + shrunk category offset, ' + DATA.value.n_comps + ' comps; miss = exp(median |log error|). Listed-date rolling WF ×' + DATA.value.walkfwd_miss.toFixed(2) + ' on 31 held-out errors — a simpler log-TVL-only curve scores ×' + court[1].walkfwd_miss.toFixed(2) + ' on that one window, so no WF superiority is claimed. Shipped for the broader court: expanding ×' + DATA.value.expand_miss.toFixed(2) + ' (best), repeated 5-fold ×' + DATA.value.cv_miss.toFixed(2) + ' (best), LOO ×' + DATA.value.loo_miss.toFixed(2) + ', slug-hash OOF ×' + DATA.value.slug_hash_miss.toFixed(2) + '; Huber wins LOO/slug, loses WF ×' + DATA.value.huber.walkfwd_miss.toFixed(2) + '; flat WF ×' + DATA.value.flat_walkfwd_miss.toFixed(2) + '. No spec wins every test. Slope ' + DATA.value.slope.toFixed(2) + '±' + DATA.value.coef_se[1].toFixed(2) + ', chains ' + DATA.value.chains_coef.toFixed(2) + '±' + DATA.value.coef_se[2].toFixed(2) + '.'),
+      h('p', {}, h('b', {}, 'Odds — '), 'logistic (age, size, growth, sibling/parent, chains; category shrink 10, ridge 0.05), ' + DATA.odds.peer_count + ' peers: LOO AUC ' + DATA.odds.loo_auc.toFixed(3) + ' / Brier ' + DATA.odds.loo_brier.toFixed(3) + ' · slug-hash OOF ' + DATA.odds.slug_hash_auc.toFixed(3) + ' / ' + DATA.odds.slug_hash_brier.toFixed(3) + ' · 5-fold ' + DATA.odds.cv_auc.toFixed(3) + ' / ' + DATA.odds.cv_brier.toFixed(3) + ' · listed-date WF ' + DATA.odds.walkfwd_auc.toFixed(3) + ' / ' + DATA.odds.walkfwd_brier.toFixed(3) + ' (207 errors, weaker under cohort shift, shown not hidden) · cohorts ' + DATA.odds.cohorts.map((c) => (c.record_rate * 100).toFixed(0) + '%').join('/') + ' · placebos rejected.'),
       h('p', { class: 'formula' }, h('b', {}, 'Formula — '), formula + '.'),
-      h('p', {}, h('b', {}, DATA.audit.total + ' accounted: '), DATA.audit.ranked + ' ranked (' + DATA.watchlist_size + ' watchlist + ' + (DATA.board_size - DATA.watchlist_size) + ' early) · ' + DATA.audit.token + ' record a token, separated never ranked · ' + DATA.audit.set_aside + ' set aside (wrapped/staked/bridged/versioned/exchange) — largest never ranked: ' + giants + '. Click a row for detail + costed farm steps.'));
-    // Best plans: the three FARM NOW rows that pay best per hour, under the board plan.
+      h('p', {}, h('b', {}, DATA.audit.total + ' accounted, each in one bucket: '), DATA.audit.ranked + ' ranked (' + DATA.watchlist_size + ' watchlist + ' + (DATA.board_size - DATA.watchlist_size) + ' early) · ' + DATA.audit.aside_token_trades + ' token trades + ' + DATA.audit.aside_token_on_record + ' token on record, separated never ranked · set aside pre-token: ' + DATA.audit.aside_bridge + ' bridge + ' + DATA.audit.aside_liquid_staking + ' liquid staking + ' + DATA.audit.aside_exchange_custody + ' exchange custody + ' + DATA.audit.aside_versioned_listing + ' versioned + ' + DATA.audit.aside_wrapped_or_staked_by_name + ' wrapped/staked by name — largest never ranked: ' + giants + '. Click a row for detail + costed farm steps.'));
     const best = rows.filter((r) => r.verdict === 'FARM NOW')
       .sort((a, b) => b.net_per_hour_usd - a.net_per_hour_usd).slice(0, 3);
     const bestLine = h('span', { class: 'bestplans-inline' }, h('b', {}, 'Best plans — '));
@@ -406,12 +330,13 @@
       row.appendChild(h('td', { class: 'num', text: (r.token_odds * 100).toFixed(0) + '%' }));
       row.appendChild(h('td', { class: 'num', text: usd(r.value_if_launches_usd) }));
       row.appendChild(h('td', { class: 'num' }, h('b', {}, usd(r.implied_value_usd))));
-      row.appendChild(h('td', { class: 'num' }, usd(r.lo50_usd) + '–' + usd(r.hi50_usd),
-        h('div', { class: 'conf' }, '#' + r.rank_lo + '–#' + r.rank_hi + ' · ' + r.confidence)));
+      row.appendChild(h('td', { class: 'num rng' }, usd(r.lo50_usd) + '–' + usd(r.hi50_usd),
+        h('span', { class: 'conf' }, ' #' + r.rank_lo + '–' + r.rank_hi + ' ' + r.confidence)));
       row.appendChild(h('td', {}, pill(wv.verdict)));
       tb.appendChild(row);
     }
     table.appendChild(tb);
+    note.insertBefore(scatterSvg(340, 108, null), note.firstChild);
     note.appendChild(h('p', {}, bestLine));
     return [note, table];
   }
@@ -432,7 +357,7 @@
     cards.appendChild(h('div', { class: 'card' }, h('b', {}, usd(r.implied_value_usd)), h('span', {}, 'Implied value'),
       h('p', {}, 'P25–P75 ' + usd(r.lo50_usd) + '–' + usd(r.hi50_usd) + ' · P10–P90 ' + usd(r.lo80_usd) + '–' + usd(r.hi80_usd))));
     cards.appendChild(h('div', { class: 'card' }, h('b', {}, usd(r.value_if_launches_usd)), h('span', {}, 'Value if it launches'),
-      h('p', {}, 'OLS size curve on ' + DATA.value.n_comps + ' priced comps, log TVL + chain count + category offset.')));
+      h('p', {}, DATA.value.estimator.toUpperCase() + ' size curve on ' + DATA.value.n_comps + ' priced comps, log TVL + chain count + category offset.')));
     cards.appendChild(h('div', { class: 'card' }, h('b', {}, (r.token_odds * 100).toFixed(1) + '%'), h('span', {}, 'Token odds'),
       h('p', {}, 'Logistic on ' + DATA.odds.peer_count + ' dated peers; base rate ' + (DATA.odds.base_rate * 100).toFixed(0) + '%. Rank range #' + r.rank_lo + '–#' + r.rank_hi + ' over 300 bootstrap refits.')));
     cards.appendChild(h('div', { class: 'card' }, h('b', {}, r.verdict), h('span', {}, 'Farm verdict'),
@@ -442,8 +367,8 @@
     const steps = h('div', { class: 'panel' }, h('h3', {}, 'Farm plan — 8 steps, costed'));
     const ol = h('ol', { class: 'steps' });
     for (const s of r.farm_steps) {
-      const m = s.match(/^(.+?) — (.+?) Cost: (.+?)\. Time: (.+?)\.$/);
-      if (m) ol.appendChild(h('li', {}, h('div', { class: 'when' }, m[1]), h('div', {}, m[2]), h('div', { class: 'ct' }, 'Cost: ' + m[3] + ' · Time: ' + m[4])));
+      const m = s.match(/^(.+?) — (.+?) Cost: (.+?)\. Gas: (.+?)\. Time: (.+?)\.$/);
+      if (m) ol.appendChild(h('li', {}, h('div', { class: 'when' }, m[1]), h('div', {}, m[2]), h('div', { class: 'ct' }, 'Cost: ' + m[3] + ' · Gas: ' + m[4] + ' · Time: ' + m[5])));
       else ol.appendChild(h('li', {}, s));
     }
     steps.appendChild(ol);
@@ -457,16 +382,17 @@
       h('dt', {}, 'Implied value'), h('dd', {}, usd(r.value_if_launches_usd) + ' × ' + (r.token_odds * 100).toFixed(1) + '% = ' + usd(r.implied_value_usd)),
       h('dt', {}, 'Value curve'), h('dd', {}, 'log cap = ' + DATA.fit.value_beta[0].toFixed(2) + ' + ' + DATA.fit.value_beta[1].toFixed(2) + '·log TVL ' + DATA.fit.value_beta[2].toFixed(2) + '·log1p(chains) + offset'),
       h('dt', {}, 'Category offset'), h('dd', {}, valueOffsetOf(r.category).toFixed(3) + ' log points · ' + r.confidence + ' confidence'),
+      h('dt', {}, 'Coef ±SE'), h('dd', {}, 'slope ' + DATA.value.slope.toFixed(2) + '±' + DATA.value.coef_se[1].toFixed(2) + ' · chains ' + DATA.value.chains_coef.toFixed(2) + '±' + DATA.value.coef_se[2].toFixed(2) + ' · odds growth ' + DATA.odds.beta[5].toFixed(2) + '±' + DATA.odds.coef_se[5].toFixed(2)),
       h('dt', {}, 'Odds offset'), h('dd', {}, (DATA.fit.odds_offsets[r.category || '(uncategorised)'] || 0).toFixed(3) + ' logit · sibling ' + r.sibling + ' · parent ' + r.parent),
       h('dt', {}, 'Age band'), h('dd', {}, ageStr(r.age_days) + ' · peers in band record tokens at ' + (cohort ? (cohort.record_rate * 100).toFixed(0) + '%' : '—'))));
     model.appendChild(scatterSvg(430, 190, r));
-    model.appendChild(h('p', { class: 'conf' }, DATA.value.n_comps + ' priced comps, shipped line, P25–P75 band; ring = this protocol at its fitted value. Browser refit of the same OLS drifts ' + (refit ? refitDrift.toFixed(4) : 'n/a') + ' from the shipped coefficients.'));
+    model.appendChild(h('p', { class: 'conf' }, DATA.value.n_comps + ' priced comps, shipped line, P25–P75 band; ring = this protocol at its fitted value. Browser refit of the same ' + DATA.value.estimator.toUpperCase() + ' (model.js, shared with main.ts) drifts ' + (refit ? refitDrift.toFixed(4) : 'n/a') + ' from the shipped coefficients.'));
     grid.appendChild(model);
     const econ = h('div', { class: 'panel' }, h('h3', {}, 'Farm economics — ' + r.verdict));
     econ.appendChild(h('dl', { class: 'kv' },
       h('dt', {}, 'Plan deposit'), h('dd', {}, money(r.deposit_usd) + ' (0.02% of TVL, $10–$10,000)'),
       h('dt', {}, 'Modelled drop'), h('dd', {}, money(r.modelled_drop_usd) + ' at a 7.5% drop share (assumption)'),
-      h('dt', {}, 'Gas, 17 tx on ' + r.cheapest_chain), h('dd', {}, money(r.fees_usd) + ' at ' + money(r.fee_per_tx_usd) + '/tx'),
+      h('dt', {}, 'Gas, 17 tx on ' + r.cheapest_chain), h('dd', {}, money(r.fees_usd) + ' = 17 tx × ' + money(r.fee_per_tx_usd) + '/tx (per-step gas in the plan above)'),
       h('dt', {}, 'Net after T-bill'), h('dd', {}, money(r.net_after_tbill_usd)),
       h('dt', {}, 'Net per hour'), h('dd', {}, money(r.net_per_hour_usd) + ' over 2.75 hours'),
       h('dt', {}, 'Break-even drop share'), h('dd', {}, (r.breakeven_drop_share * 100).toFixed(1) + '%'),
@@ -566,27 +492,29 @@
     const w = h('div');
     w.appendChild(h('p', { class: 'note' }, 'Model radar-10. Implied value = value if a token launches × token odds. Nothing here names a protocol: every coefficient, offset and validation number below was fitted from the sealed snapshot at run time, and the dashboard recomputes each row from those fitted numbers (see the self-check in the footer).'));
 
-    const v = h('div', { class: 'panel' }, h('h3', {}, 'Value if a token launches — OLS size curve, ' + DATA.value.n_comps + ' priced comps'));
+    const v = h('div', { class: 'panel' }, h('h3', {}, 'Value if a token launches — ' + DATA.value.estimator.toUpperCase() + ' size curve, ' + DATA.value.n_comps + ' priced comps'));
     v.appendChild(h('p', {}, 'log market cap = ' + DATA.value.intercept + ' + ' + DATA.value.slope + '·log TVL ' + (DATA.value.chains_coef < 0 ? '− ' : '+ ') + Math.abs(DATA.value.chains_coef) + '·log1p(chains) + shrunk category offset (shrink 40, super-category fallback). Bridge, staking-product and exchange tokens never calibrate: they price in another regime.'));
     v.appendChild(scatterSvg(680, 260, null));
-    v.appendChild(h('p', { class: 'conf' }, 'Every priced comp against the shipped line and its P25–P75 residual band. The page refits this OLS from the embedded comps (refitValue) and the drift from the shipped coefficients is ' + (refit ? refitDrift.toFixed(4) : 'n/a') + ' — the curve on screen is the curve in board.json.'));
-    v.appendChild(courtTable(['Term', '2-fold RMSE', 'LOO miss', 'Walk-forward miss', 'Expanding WF miss', 'Repeated 5-fold miss', 'Verdict'],
-      DATA.value.court.map((c) => [c.term, c.twofold_rmse10, '×' + c.loo_miss, '×' + c.walkfwd_miss, '×' + c.expand_miss, '×' + c.cv_miss, c.verdict])));
+    v.appendChild(h('p', { class: 'conf' }, 'Every priced comp against the shipped line and its P25–P75 residual band. The page refits this curve from the embedded comps with model.js (refitValue) and the drift from the shipped coefficients is ' + (refit ? refitDrift.toFixed(4) : 'n/a') + ' — the curve on screen is the curve in board.json.'));
+    v.appendChild(courtTable(['Term', '2-fold RMSE', 'LOO miss', 'Walk-forward miss', 'Expanding WF miss', 'Repeated 5-fold miss', 'Slug-hash OOF miss', 'Verdict'],
+      DATA.value.court.map((c) => [c.term, c.twofold_rmse10, '×' + c.loo_miss, '×' + c.walkfwd_miss, '×' + c.expand_miss, '×' + c.cv_miss, '×' + c.slug_hash_miss, c.verdict])));
+    v.appendChild(h('p', { class: 'conf' }, 'Coefficient standard errors: intercept ' + DATA.value.intercept + '±' + DATA.value.coef_se[0] + ' · slope ' + DATA.value.slope + '±' + DATA.value.coef_se[1] + ' · chains ' + DATA.value.chains_coef + '±' + DATA.value.coef_se[2] + '. Huber ships only if it improves rolling and expanding walk-forward without worsening LOO/CV/slug-hash; the court row above is that test, one held-out definition for both. Slug-hash folds are FNV-1a(slug) mod 5 with offsets fitted out-of-fold.'));
     v.appendChild(h('p', { class: 'conf' }, 'Walk-forward trains on the earliest-listed comps and tests the next 10% after each cut-off; expanding walk-forward tests everything after each cut-off, which is stricter. Repeated 5-fold is 10 seeded repeats. The P25–P75 band holds ' + (DATA.value.range.wf_inside_50 * 100).toFixed(0) + '% of walk-forward errors and P10–P90 holds ' + (DATA.value.range.wf_inside_80 * 100).toFixed(0) + '%; ' + (DATA.value.range.loo_within_3x * 100).toFixed(0) + '% of leave-one-out errors are within ×3. Flat multiple walk-forward miss ×' + DATA.value.flat_walkfwd_miss + '.'));
     w.appendChild(v);
 
     const o = h('div', { class: 'panel' }, h('h3', {}, 'Token odds — logistic, ' + DATA.odds.peer_count + ' dated peers (' + DATA.odds.token_count + ' record a token)'));
-    o.appendChild(h('p', {}, 'Terms: no-token age band, log size, 7-day growth, sibling token, parent token, plus a category offset (shrunk token rate, shrink 30, as a fixed logit offset). Ridge 0.3; the intercept is never penalised. Shrink 30 was picked on the held-out folds, not the full fit.'));
-    o.appendChild(courtTable(['Term', 'LOO Brier', 'LOO AUC', 'Walk-forward Brier', 'Walk-forward AUC', 'Repeated 5-fold Brier', 'Repeated 5-fold AUC', 'Verdict'],
-      DATA.odds.court.map((c) => [c.term, c.loo_brier, c.loo_auc, c.walkfwd_brier, c.walkfwd_auc, c.cv_brier, c.cv_auc, c.verdict])));
-    o.appendChild(h('p', { class: 'conf' }, 'Headline: leave-one-out Brier ' + DATA.odds.loo_brier + ', AUC ' + DATA.odds.loo_auc + ' (accuracy ' + (DATA.odds.loo_accuracy * 100).toFixed(0) + '%); walk-forward Brier ' + DATA.odds.walkfwd_brier + ', AUC ' + DATA.odds.walkfwd_auc + '; repeated 5-fold Brier ' + DATA.odds.cv_brier + ', AUC ' + DATA.odds.cv_auc + '. Age-band record rates: ' + DATA.odds.cohorts.map((c) => c.band + ' ' + (c.record_rate * 100).toFixed(0) + '% (' + c.peers + ')').join(' · ') + '.'));
+    o.appendChild(h('p', {}, 'Terms: age band, log size, 7-day growth, sibling, parent, chain count, plus category offset (shrunk token rate, shrink 10, fixed logit offset). Ridge 0.05; intercept unpenalised. Shrink/ridge/chains were selected on this held-out court: the shipped config beats the previous shrink-30/ridge-0.3/no-chains row on LOO, walk-forward, slug-hash and repeated 5-fold Brier and AUC alike; selection on the same court is disclosed, not nested.'));
+    o.appendChild(courtTable(['Term', 'LOO Brier', 'LOO AUC', 'Walk-forward Brier', 'Walk-forward AUC', 'Repeated 5-fold Brier', 'Repeated 5-fold AUC', 'Slug-hash Brier', 'Slug-hash AUC', 'Verdict'],
+      DATA.odds.court.map((c) => [c.term, c.loo_brier, c.loo_auc, c.walkfwd_brier, c.walkfwd_auc, c.cv_brier, c.cv_auc, c.slug_hash_brier, c.slug_hash_auc, c.verdict])));
+    o.appendChild(h('p', { class: 'conf' }, 'Odds coef ±SE: intercept ' + DATA.odds.beta[0] + '±' + DATA.odds.coef_se[0] + ' · age bands ' + DATA.odds.beta[1] + '±' + DATA.odds.coef_se[1] + ' / ' + DATA.odds.beta[2] + '±' + DATA.odds.coef_se[2] + ' / ' + DATA.odds.beta[3] + '±' + DATA.odds.coef_se[3] + ' · size ' + DATA.odds.beta[4] + '±' + DATA.odds.coef_se[4] + ' · growth ' + DATA.odds.beta[5] + '±' + DATA.odds.coef_se[5] + ' · sibling ' + DATA.odds.beta[6] + '±' + DATA.odds.coef_se[6] + ' · parent ' + DATA.odds.beta[7] + '±' + DATA.odds.coef_se[7] + ' · chains ' + DATA.odds.beta[8] + '±' + DATA.odds.coef_se[8] + '.'));
+    o.appendChild(h('p', { class: 'conf' }, 'Headline: leave-one-out Brier ' + DATA.odds.loo_brier + ', AUC ' + DATA.odds.loo_auc + ' (accuracy ' + (DATA.odds.loo_accuracy * 100).toFixed(0) + '%); slug-hash OOF Brier ' + DATA.odds.slug_hash_brier + ', AUC ' + DATA.odds.slug_hash_auc + '; walk-forward Brier ' + DATA.odds.walkfwd_brier + ', AUC ' + DATA.odds.walkfwd_auc + '; repeated 5-fold Brier ' + DATA.odds.cv_brier + ', AUC ' + DATA.odds.cv_auc + '. Age-band record rates: ' + DATA.odds.cohorts.map((c) => c.band + ' ' + (c.record_rate * 100).toFixed(0) + '% (' + c.peers + ')').join(' · ') + '.'));
     o.appendChild(h('h3', {}, 'Calibration — leave-one-out predictions, quintiles'));
     o.appendChild(courtTable(['Quintile', 'Predicted', 'Actual', 'Count'],
       DATA.odds.calibration.map((c, i) => ['Q' + (i + 1), c.predicted, c.actual, c.count])));
     w.appendChild(o);
 
     const f = h('div', { class: 'panel' }, h('h3', {}, 'Farm economics — the labelled assumptions'));
-    f.appendChild(h('p', {}, 'Plan deposit 0.02% of TVL, capped at $10,000 and floored at $10, held 12 weeks at a 7.5% drop share against a 4% T-bill; 17 transactions at typical gas on the protocol\u2019s cheapest chain; 2.75 hands-on hours. FARM NOW clears the T-bill carry and pays $25 an hour or more; MARGINAL covers its fees but fails a hurdle; SKIP does not cover its fees. The modelled drop is the row\u2019s pro-rata slice of the implied value — an assumption, not a promise: no distribution is guaranteed, and the exit trigger (' + DATA.exit_drop_pct.toFixed(1) + '% weekly TVL drop, the snapshot\u2019s 5th percentile) is printed on every detail page.'));
+    f.appendChild(h('p', {}, 'Plan deposit 0.02% of TVL, capped at $10,000 and floored at $10, held 12 weeks at a 7.5% drop share against a 4% T-bill; 17 transactions at typical gas on the protocol\u2019s cheapest chain, priced per step in every plan (tx × fee = gas); 2.75 hands-on hours. FARM NOW clears the T-bill carry and pays $25 an hour or more; MARGINAL covers its fees but fails a hurdle; SKIP does not cover its fees. The modelled drop is the row\u2019s pro-rata slice of the implied value — an assumption, not a promise: no distribution is guaranteed, and the exit trigger (' + DATA.exit_drop_pct.toFixed(1) + '% weekly TVL drop, the snapshot\u2019s 5th percentile) is printed on every detail page.'));
     f.appendChild(h('p', {}, 'Rank ranges come from 300 seeded bootstrap refits of both models. Odds are the peers\u2019 record, not a forecast: no row says a token will launch.'));
     w.appendChild(f);
 
