@@ -17,12 +17,21 @@
 // category's token rate. Implied value is the product of the two.
 //
 // Every claim the board prints is checked inside this file before it is
-// printed: leave-one-out, two-fold, rolling and expanding walk-forwards,
-// repeated five-fold cross-validation, a placebo for each model, an odds
-// calibration table, and 300 bootstrap refits that give each row a rank
-// range. The farm verdicts price a fixed plan — a small deposit held
-// twelve weeks at an assumed 7.5% distribution share, net of gas and of
-// a 4% risk-free carry — and say so wherever they appear.
+// printed: leave-one-out, slug-hash five-fold out-of-fold, rolling and
+// expanding walk-forwards, repeated five-fold cross-validation, a placebo
+// for each model, coefficient standard errors, an odds calibration table,
+// and 300 bootstrap refits that give each row a rank range. The farm
+// verdicts price a fixed plan — a small deposit held twelve weeks at an
+// assumed 7.5% distribution share, net of gas and of a 4% risk-free
+// carry — and say so wherever they appear.
+//
+// Round 5: the model core lives in dashboard/model.js, loaded by the page
+// and imported here, so screen arithmetic and board arithmetic are one
+// source. This file keeps fitting, validation and board assembly; the
+// shared core keeps the formulas both sides price with.
+// @ts-ignore - plain JS core shared with the dashboard, no type declarations
+import RadarModel from '../dashboard/model.js';
+const CORE = RadarModel as any;
 
 export interface SnapshotProtocol {
   slug: string;
@@ -55,46 +64,14 @@ export const EXCLUDED_CATEGORIES = new Set([
 
 export const EXCHANGE_PREFIXES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 
-/** Broad groups used when a category has too few priced comps of its own. */
-export const SUPER_CATEGORIES: Record<string, string[]> = {
-  'Vaults & Curators': ['Risk Curators', 'Onchain Capital Allocator', 'Yield Aggregator', 'Yield', 'Vaults'],
-  'Money Markets': ['Lending', 'CDP', 'Collateral Markets', 'Uncollateralized Lending'],
-  'Trading': ['Dexs', 'Derivatives', 'Basis Trading', 'Options', 'Prediction Market'],
-  'Bridges': ['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'],
-  'Staking': ['Liquid Staking', 'Liquid Restaking', 'Restaking', 'Staking Pool'],
-  'Real World': ['RWA', 'CeDeFi', 'Insurance'],
-};
-
+export const SUPER_CATEGORIES: Record<string, string[]> = CORE.SUPER_CATEGORIES;
 export function superCategoryOf(category: string | null): string | null {
-  if (category === null) return null;
-  for (const groupName of Object.keys(SUPER_CATEGORIES)) {
-    const members = SUPER_CATEGORIES[groupName]!;
-    if (members.indexOf(category) >= 0) return groupName;
-  }
-  return null;
+  return CORE.superCategoryOf(category);
 }
-
-/** The farming plan, stated once and printed everywhere it is used. */
-export const PLAN = {
-  deposit_pct: 0.0002,
-  deposit_cap_usd: 10_000,
-  deposit_floor_usd: 10,
-  drop_share: 0.075,
-  horizon_weeks: 12,
-  tbill_rate: 0.04,
-  tx_count: 17,
-  hands_on_hours: 2.75,
-  farm_hourly_floor_usd: 25,
-};
-
-/** Usual gas cost of one transaction, in USD, per chain. */
-export const CHAIN_FEES: Record<string, number> = {
-  Ethereum: 3.0, Solana: 0.25, Base: 0.4, Arbitrum: 0.4, Polygon: 0.3, Monad: 0.2,
-  Ink: 0.4, Optimism: 0.4, Avalanche: 0.5, BSC: 0.3, Tron: 0.6, Hyperliquid: 0.4,
-  'Hyperliquid L1': 0.4, Berachain: 0.4, Sonic: 0.4, Sei: 0.4, Aptos: 0.3, Sui: 0.3,
-  Bitcoin: 1.5, Starknet: 0.5, Linea: 0.4, Scroll: 0.4, Mantle: 0.4, Blast: 0.4,
-  'Plume Mainnet': 0.4, Algorand: 0.3, Stellar: 0.3, Ripple: 0.4, Cardano: 0.4,
-};
+/** The farming plan, stated once in dashboard/model.js and printed everywhere. */
+export const PLAN = CORE.PLAN;
+/** Usual gas cost of one transaction, in USD, per chain (shared core). */
+export const CHAIN_FEES: Record<string, number> = CORE.CHAIN_FEES;
 
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
@@ -110,9 +87,7 @@ const NAME_STOPWORDS = new Set([
 
 const DAY_MS = 86_400_000;
 
-function clamp(x: number, lo: number, hi: number): number {
-  return x < lo ? lo : x > hi ? hi : x;
-}
+function clamp(x: number, lo: number, hi: number): number { return CORE.clamp(x, lo, hi); }
 
 export function round2(x: number): number { return Math.round(x * 100) / 100; }
 export function round4(x: number): number { return Math.round(x * 10000) / 10000; }
@@ -267,100 +242,21 @@ export function cheapestChain(p: SnapshotProtocol): { chain: string; fee: number
   return { chain, fee };
 }
 
-export function planDepositUsd(tvlUsd: number): number {
-  const raw = Math.round(tvlUsd * PLAN.deposit_pct);
-  return Math.min(PLAN.deposit_cap_usd, Math.max(PLAN.deposit_floor_usd, raw));
-}
+export function planDepositUsd(tvlUsd: number): number { return CORE.depositFor(tvlUsd); }
 
 /* ------------------------------------------------------------------ */
 /* Small numeric toolkit: solving, least squares, logit, scoring      */
 /* ------------------------------------------------------------------ */
 
-/** Solve a square linear system by Gauss-Jordan elimination with partial pivoting. */
-function gaussSolve(matrix: number[][], rhs: number[]): number[] {
-  const n = rhs.length;
-  const aug: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    const row = matrix[i]!.slice();
-    row.push(rhs[i]!);
-    aug.push(row);
-  }
-  for (let col = 0; col < n; col++) {
-    let pivot = col;
-    for (let r = col + 1; r < n; r++) {
-      if (Math.abs(aug[r]![col]!) > Math.abs(aug[pivot]![col]!)) pivot = r;
-    }
-    const tmp = aug[col]!;
-    aug[col] = aug[pivot]!;
-    aug[pivot] = tmp;
-    const denom = aug[col]![col]!;
-    if (Math.abs(denom) < 1e-12) continue;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const factor = aug[r]![col]! / denom;
-      for (let c = col; c <= n; c++) aug[r]![c]! -= factor * aug[col]![c]!;
-    }
-  }
-  const out: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const d = aug[i]![i]!;
-    out.push(Math.abs(d) < 1e-12 ? 0 : aug[i]![n]! / d);
-  }
-  return out;
+export function ols(X: number[][], y: number[]): number[] { return CORE.olsFit(X, y); }
+
+/** Huber IRLS fit (shared core): wild comps are down-weighted, not deleted. */
+export function huber(X: number[][], y: number[]): { beta: number[]; weights: number[] } {
+  return CORE.huberFit(X, y);
 }
 
-/** Least squares through the normal equations. */
-export function ols(X: number[][], y: number[]): number[] {
-  const k = X[0]!.length;
-  const normal: number[][] = [];
-  for (let a = 0; a < k; a++) normal.push(new Array<number>(k).fill(0));
-  const rhs: number[] = new Array<number>(k).fill(0);
-  for (let i = 0; i < X.length; i++) {
-    for (let a = 0; a < k; a++) {
-      rhs[a] = rhs[a]! + X[i]![a]! * y[i]!;
-      for (let c = 0; c < k; c++) normal[a]![c] = normal[a]![c]! + X[i]![a]! * X[i]![c]!;
-    }
-  }
-  return gaussSolve(normal, rhs);
-}
-
-function sigmoid(z: number): number {
-  const clipped = z < -30 ? -30 : z > 30 ? 30 : z;
-  return 1 / (1 + Math.exp(-clipped));
-}
-
-/** Logistic regression by Newton iterations. The ridge shrinks every slope
- *  except the intercept, which sits in column 0 and is never penalised. */
 export function logitFit(X: number[][], y: number[], offset: number[], ridge = 0.3, maxIter = 80): number[] {
-  const k = X[0]!.length;
-  let beta: number[] = new Array<number>(k).fill(0);
-  for (let iter = 0; iter < maxIter; iter++) {
-    const grad: number[] = new Array<number>(k).fill(0);
-    const hess: number[][] = [];
-    for (let a = 0; a < k; a++) hess.push(new Array<number>(k).fill(0));
-    for (let i = 0; i < X.length; i++) {
-      let z = offset[i]!;
-      for (let j = 0; j < k; j++) z += X[i]![j]! * beta[j]!;
-      const p = sigmoid(z);
-      const w = p * (1 - p) + 1e-9;
-      for (let a = 0; a < k; a++) {
-        grad[a] = grad[a]! + X[i]![a]! * (y[i]! - p);
-        for (let b = 0; b < k; b++) hess[a]![b] = hess[a]![b]! + X[i]![a]! * X[i]![b]! * w;
-      }
-    }
-    for (let a = 1; a < k; a++) {
-      grad[a] = grad[a]! - ridge * beta[a]!;
-      hess[a]![a] = hess[a]![a]! + ridge;
-    }
-    const step = gaussSolve(hess, grad);
-    let biggest = 0;
-    for (let j = 0; j < k; j++) {
-      beta[j] = beta[j]! + step[j]!;
-      if (Math.abs(step[j]!) > biggest) biggest = Math.abs(step[j]!);
-    }
-    if (biggest < 1e-9) break;
-  }
-  return beta;
+  return CORE.logitFit(X, y, offset, ridge, maxIter);
 }
 
 /** Area under the ROC curve, ties sharing the average rank. */
@@ -402,7 +298,7 @@ export interface CompFeat {
 }
 
 export const VALUE_SHRINK = 40;
-export type ValueExtra = 'none' | 'growth' | 'lage' | 'lchains' | 'placebo';
+export type ValueExtra = 'none' | 'growth' | 'lage' | 'lchains' | 'lchains+growth' | 'lchains+lage' | 'placebo';
 
 /** The priced comps: protocols with an observed market cap and TVL, in a
  *  category the board can rank. Bridge, staking-product and exchange
@@ -426,6 +322,8 @@ export function pricedComps(protocols: SnapshotProtocol[], asOf: string): CompFe
 function valueRow(f: CompFeat, extra: ValueExtra): number[] {
   const row = [1, f.ltvl];
   if (extra === 'lchains') row.push(f.lchains);
+  else if (extra === 'lchains+growth') row.push(f.lchains, f.growth);
+  else if (extra === 'lchains+lage') row.push(f.lchains, f.lage);
   else if (extra === 'growth') row.push(f.growth);
   else if (extra === 'lage') row.push(f.lage);
   else if (extra === 'placebo') row.push(f.growth);
@@ -469,18 +367,28 @@ export function valueOffset(train: CompFeat[], basePred: number[], shrink = VALU
   };
 }
 
-export interface ValueFit { beta: number[]; offset: (f: CompFeat) => number; extra: ValueExtra; }
+export type ValueEstimator = 'ols' | 'huber';
+export interface ValueFit { beta: number[]; offset: (f: CompFeat) => number; extra: ValueExtra; estimator: ValueEstimator; weights: number[] | null; }
 
-export function fitValue(train: CompFeat[], extra: ValueExtra = 'lchains', useOffset = true): ValueFit {
+export function fitValue(train: CompFeat[], extra: ValueExtra = 'lchains', useOffset = true, estimator: ValueEstimator = 'ols'): ValueFit {
   const design = train.map((f) => valueRow(f, extra));
-  const beta = ols(design, train.map((f) => f.lmcap));
+  const y = train.map((f) => f.lmcap);
+  let beta: number[];
+  let weights: number[] | null = null;
+  if (estimator === 'huber') {
+    const fit = huber(design, y);
+    beta = fit.beta;
+    weights = fit.weights;
+  } else {
+    beta = ols(design, y);
+  }
   const base = train.map((f, i) => {
     const row = design[i]!;
     let s = 0;
     for (let j = 0; j < row.length; j++) s += row[j]! * beta[j]!;
     return s;
   });
-  return { beta, offset: useOffset ? valueOffset(train, base) : () => 0, extra };
+  return { beta, offset: useOffset ? valueOffset(train, base) : () => 0, extra, estimator, weights };
 }
 
 export function valuePredict(fit: ValueFit, f: CompFeat): number {
@@ -513,21 +421,23 @@ function rmseLog10(errors: number[]): number {
   return Math.sqrt(sumSq / Math.max(1, errors.length)) / Math.log(10);
 }
 
-export interface ValueCourtRow { term: string; twofold_rmse10: number; loo_miss: number; walkfwd_miss: number; expand_miss: number; cv_miss: number; verdict: string; }
+export interface ValueCourtRow { term: string; twofold_rmse10: number; loo_miss: number; walkfwd_miss: number; expand_miss: number; cv_miss: number; slug_hash_miss: number; verdict: string; }
 export interface ValueValidation {
   court: ValueCourtRow[];
   loo_miss: number; twofold_rmse10: number; walkfwd_miss: number; expand_miss: number; cv_miss: number;
   flat_walkfwd_miss: number; loo_errors: number[];
   range: { p25: number; p75: number; p10: number; p90: number; wf_inside_50: number; wf_inside_80: number; wf_within_3x: number; loo_within_3x: number };
   slope: number; chains_coef: number; intercept: number; n_comps: number;
+  estimator: ValueEstimator; coef_se: number[]; slug_hash_miss: number;
+  huber: { loo_miss: number; walkfwd_miss: number; expand_miss: number; cv_miss: number; slug_hash_miss: number };
   comps: { ltvl: number; lmcap: number; lchains: number }[];
 }
 
-function valueLooErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true): number[] {
+function valueLooErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true, estimator: ValueEstimator = 'ols'): number[] {
   const errs: number[] = [];
   for (let i = 0; i < comps.length; i++) {
     const train = comps.filter((_, j) => j !== i);
-    const fit = fitValue(train, extra, useOffset);
+    const fit = fitValue(train, extra, useOffset, estimator);
     const f = comps[i]!;
     if (extra === 'placebo' && placeboGrowth) {
       errs.push(f.lmcap - valuePredict(fit, { ...f, growth: placeboGrowth[i]! }));
@@ -538,12 +448,12 @@ function valueLooErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: nu
   return errs;
 }
 
-function valueTwofoldErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true): number[] {
+function valueTwofoldErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true, estimator: ValueEstimator = 'ols'): number[] {
   const sorted = comps.slice().sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const errs: number[] = [];
   for (let fold = 0; fold < 2; fold++) {
     const train = sorted.filter((_, i) => i % 2 !== fold);
-    const fit = fitValue(train, extra, useOffset);
+    const fit = fitValue(train, extra, useOffset, estimator);
     const test = sorted.filter((_, i) => i % 2 === fold);
     for (const t of test) {
       const g = extra === 'placebo' && placeboGrowth ? { ...t, growth: placeboGrowth[comps.indexOf(t)]! } : t;
@@ -554,13 +464,13 @@ function valueTwofoldErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?
 }
 
 /** Rolling walk-forward: fit on the earliest-listed comps, score the next 10% after each cut. */
-function valueWalkForwardErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true): number[] {
+function valueWalkForwardErrors(comps: CompFeat[], extra: ValueExtra, placeboGrowth?: number[], useOffset = true, estimator: ValueEstimator = 'ols'): number[] {
   const dated = comps.filter((f) => f.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
   const n = dated.length;
   const errs: number[] = [];
   for (const cutf of [0.5, 0.6, 0.7, 0.8, 0.9]) {
     const k = Math.floor(n * cutf);
-    const fit = fitValue(dated.slice(0, k), extra, useOffset);
+    const fit = fitValue(dated.slice(0, k), extra, useOffset, estimator);
     const test = cutf < 0.9 ? dated.slice(k, k + Math.max(1, Math.floor(n * 0.1))) : dated.slice(k);
     for (const t of test) {
       const g = extra === 'placebo' && placeboGrowth ? { ...t, growth: placeboGrowth[comps.indexOf(t)]! } : t;
@@ -571,12 +481,12 @@ function valueWalkForwardErrors(comps: CompFeat[], extra: ValueExtra, placeboGro
 }
 
 /** Expanding walk-forward, the stricter one: score everything listed after each cut. */
-function valueExpandingErrors(comps: CompFeat[], extra: ValueExtra, useOffset = true, placeboGrowth?: number[]): number[] {
+function valueExpandingErrors(comps: CompFeat[], extra: ValueExtra, useOffset = true, placeboGrowth?: number[], estimator: ValueEstimator = 'ols'): number[] {
   const dated = comps.filter((f) => f.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
   const errs: number[] = [];
   for (const cutf of [0.5, 0.6, 0.7, 0.8]) {
     const k = Math.floor(dated.length * cutf);
-    const fit = fitValue(dated.slice(0, k), extra, useOffset);
+    const fit = fitValue(dated.slice(0, k), extra, useOffset, estimator);
     for (const t of dated.slice(k)) {
       const g = placeboGrowth ? { ...t, growth: placeboGrowth[comps.indexOf(t)]! } : t;
       errs.push(t.lmcap - valuePredict(fit, g));
@@ -586,7 +496,7 @@ function valueExpandingErrors(comps: CompFeat[], extra: ValueExtra, useOffset = 
 }
 
 /** Repeated five-fold cross-validation, ten seeded repeats — steadier than any single split. */
-function valueRepeatedCvErrors(comps: CompFeat[], extra: ValueExtra, repeats = 10, useOffset = true, placeboGrowth?: number[]): number[] {
+function valueRepeatedCvErrors(comps: CompFeat[], extra: ValueExtra, repeats = 10, useOffset = true, placeboGrowth?: number[], estimator: ValueEstimator = 'ols'): number[] {
   const rand = mulberry32(20261114);
   const errs: number[] = [];
   for (let rep = 0; rep < repeats; rep++) {
@@ -595,11 +505,26 @@ function valueRepeatedCvErrors(comps: CompFeat[], extra: ValueExtra, repeats = 1
       const testIdx = new Set(order.filter((_, i) => i % 5 === fold));
       const train = comps.filter((_, i) => !testIdx.has(i));
       const test = comps.filter((_, i) => testIdx.has(i));
-      const fit = fitValue(train, extra, useOffset);
+      const fit = fitValue(train, extra, useOffset, estimator);
       for (const t of test) {
         const g = placeboGrowth ? { ...t, growth: placeboGrowth[comps.indexOf(t)]! } : t;
         errs.push(t.lmcap - valuePredict(fit, g));
       }
+    }
+  }
+  return errs;
+}
+
+/** Slug-hash five-fold out-of-fold: fold = FNV-1a(slug) mod 5 (shared core),
+ *  offsets/encoding fitted on the other four folds only — anti-leakage. */
+function valueSlugHashErrors(comps: CompFeat[], extra: ValueExtra, useOffset = true, estimator: ValueEstimator = 'ols', placeboGrowth?: number[]): number[] {
+  const errs: number[] = [];
+  for (let fold = 0; fold < 5; fold++) {
+    const train = comps.filter((c) => CORE.slugFold(c.slug, 5) !== fold);
+    const fit = fitValue(train, extra, useOffset, estimator);
+    for (const t of comps.filter((c) => CORE.slugFold(c.slug, 5) === fold)) {
+      const g = placeboGrowth ? { ...t, growth: placeboGrowth[comps.indexOf(t)]! } : t;
+      errs.push(t.lmcap - valuePredict(fit, g));
     }
   }
   return errs;
@@ -629,45 +554,90 @@ function flatWalkForwardErrors(comps: CompFeat[]): number[] {
   return errs;
 }
 
+
+function flatErrorsFor(train: CompFeat[], test: CompFeat[]): number[] {
+  const mult = median(train.map((x) => x.lmcap - x.ltvl));
+  return test.map((t) => t.lmcap - (t.ltvl + mult));
+}
+function flatCourtErrors(comps: CompFeat[]): { two: number[]; loo: number[]; wf: number[]; ex: number[]; cv: number[]; sh: number[] } {
+  const sorted = comps.slice().sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const two: number[] = [];
+  for (let fold = 0; fold < 2; fold++) two.push(...flatErrorsFor(sorted.filter((_, i) => i % 2 !== fold), sorted.filter((_, i) => i % 2 === fold)));
+  const dated = comps.filter((f) => f.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
+  const wf: number[] = []; const ex: number[] = [];
+  for (const cutf of [0.5, 0.6, 0.7, 0.8, 0.9]) {
+    const k = Math.floor(dated.length * cutf);
+    wf.push(...flatErrorsFor(dated.slice(0, k), cutf < 0.9 ? dated.slice(k, k + Math.max(1, Math.floor(dated.length * 0.1))) : dated.slice(k)));
+    if (cutf < 0.9) ex.push(...flatErrorsFor(dated.slice(0, k), dated.slice(k)));
+  }
+  const rand = mulberry32(20261114); const cv: number[] = [];
+  for (let rep = 0; rep < 10; rep++) {
+    const order = shuffleCopy(comps.map((_, i) => i), rand);
+    for (let fold = 0; fold < 5; fold++) {
+      const ti = new Set(order.filter((_, i) => i % 5 === fold));
+      cv.push(...flatErrorsFor(comps.filter((_, i) => !ti.has(i)), comps.filter((_, i) => ti.has(i))));
+    }
+  }
+  const sh: number[] = [];
+  for (let fold = 0; fold < 5; fold++) sh.push(...flatErrorsFor(comps.filter((c) => CORE.slugFold(c.slug, 5) !== fold), comps.filter((c) => CORE.slugFold(c.slug, 5) === fold)));
+  return { two, loo: flatLooErrors(comps), wf, ex, cv, sh };
+}
+
 export function validateValue(comps: CompFeat[]): ValueValidation {
   const rand = mulberry32(777);
   const placeboGrowth = shuffleCopy(comps.map((c) => c.growth), rand);
-  const courtRow = (term: string, extra: ValueExtra, verdict: string, useOffset = true, placebo = false): ValueCourtRow => {
-    const two = valueTwofoldErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset);
-    const loo = valueLooErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset);
-    const wf = valueWalkForwardErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset);
-    const ex = valueExpandingErrors(comps, extra, useOffset, placebo ? placeboGrowth : undefined);
-    const cv = valueRepeatedCvErrors(comps, extra, 10, useOffset, placebo ? placeboGrowth : undefined);
+  const courtRow = (term: string, extra: ValueExtra, verdict: string, useOffset = true, placebo = false, estimator: ValueEstimator = 'ols'): ValueCourtRow => {
+    const two = valueTwofoldErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset, estimator);
+    const loo = valueLooErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset, estimator);
+    const wf = valueWalkForwardErrors(comps, extra, placebo ? placeboGrowth : undefined, useOffset, estimator);
+    const ex = valueExpandingErrors(comps, extra, useOffset, placebo ? placeboGrowth : undefined, estimator);
+    const cv = valueRepeatedCvErrors(comps, extra, 10, useOffset, placebo ? placeboGrowth : undefined, estimator);
+    const sh = valueSlugHashErrors(comps, extra, useOffset, estimator, placebo ? placeboGrowth : undefined);
     return {
       term, twofold_rmse10: round4(rmseLog10(two)), loo_miss: round4(medianMiss(loo)),
-      walkfwd_miss: round4(medianMiss(wf)), expand_miss: round4(medianMiss(ex)), cv_miss: round4(medianMiss(cv)), verdict,
+      walkfwd_miss: round4(medianMiss(wf)), expand_miss: round4(medianMiss(ex)), cv_miss: round4(medianMiss(cv)),
+      slug_hash_miss: round4(medianMiss(sh)), verdict,
     };
   };
-  const flatErrs = flatLooErrors(comps);
-  const flatWfErrs = flatWalkForwardErrors(comps);
+  const flat = flatCourtErrors(comps);
   const court: ValueCourtRow[] = [
     {
-      term: 'Flat TVL multiple', twofold_rmse10: round4(rmseLog10(flatErrs)), loo_miss: round4(medianMiss(flatErrs)),
-      walkfwd_miss: round4(medianMiss(flatWfErrs)), expand_miss: round4(medianMiss(flatWfErrs)),
-      cv_miss: round4(medianMiss(flatErrs)), verdict: 'baseline',
+      term: 'Flat TVL multiple', twofold_rmse10: round4(rmseLog10(flat.two)), loo_miss: round4(medianMiss(flat.loo)),
+      walkfwd_miss: round4(medianMiss(flat.wf)), expand_miss: round4(medianMiss(flat.ex)),
+      cv_miss: round4(medianMiss(flat.cv)), slug_hash_miss: round4(medianMiss(flat.sh)), verdict: 'baseline',
     },
     courtRow('Log-TVL size curve alone', 'none', 'kept as baseline', false),
     courtRow('+ Shrunk category offset', 'none', 'kept'),
     courtRow('+ Chain count — shipped spec', 'lchains', 'kept'),
-    courtRow('+ Seven-day growth', 'growth', 'tested, not kept'),
-    courtRow('+ Listing age', 'lage', 'tested, not kept'),
+    courtRow('Growth instead of chains', 'growth', 'tested, not kept'),
+    courtRow('Shipped + seven-day growth', 'lchains+growth', 'tested, not kept'),
+    courtRow('Listing age instead of chains', 'lage', 'tested, not kept'),
+    courtRow('Shipped + listing age', 'lchains+lage', 'tested, not kept'),
     courtRow('Placebo: growth shuffled across rows', 'placebo', 'rejected', true, true),
   ];
-  // The shipped spec is size + chains + category offset; the court entry at
-  // index 3 already carries that spec, so the headline numbers come from it.
-  const shipped = court[3]!;
-  const fullLoo = valueLooErrors(comps, 'lchains');
-  const fullWf = valueWalkForwardErrors(comps, 'lchains');
+  // Huber size curve, same spec, one held-out definition for both: it ships
+  // only if it improves rolling AND expanding walk-forward without worsening
+  // LOO, repeated CV or slug-hash out-of-fold. Otherwise OLS stays.
+  const huberRow = courtRow('Huber size curve (same spec)', 'lchains', 'tested', true, false, 'huber');
+  const olsRow = court.find((c) => c.term.includes('shipped spec'))!;
+  const huberWins = huberRow.walkfwd_miss < olsRow.walkfwd_miss
+    && huberRow.expand_miss < olsRow.expand_miss
+    && huberRow.loo_miss <= olsRow.loo_miss
+    && huberRow.cv_miss <= olsRow.cv_miss
+    && huberRow.slug_hash_miss <= olsRow.slug_hash_miss;
+  huberRow.verdict = huberWins ? 'kept — shipped estimator' : 'tested, not kept';
+  if (huberWins) olsRow.verdict = 'tested, not kept';
+  court.push(huberRow);
+  const estimator: ValueEstimator = huberWins ? 'huber' : 'ols';
+  const shipped = huberWins ? huberRow : olsRow;
+  const fullLoo = valueLooErrors(comps, 'lchains', undefined, true, estimator);
+  const fullWf = valueWalkForwardErrors(comps, 'lchains', undefined, true, estimator);
   const p25 = quantile(fullLoo, 0.25);
   const p75 = quantile(fullLoo, 0.75);
   const p10 = quantile(fullLoo, 0.1);
   const p90 = quantile(fullLoo, 0.9);
-  const fit = fitValue(comps, 'lchains');
+  const fit = fitValue(comps, 'lchains', true, estimator);
+  const coefSe = CORE.linearCoefErrors(comps.map((c) => valueRow(c, 'lchains')), comps.map((c) => c.lmcap), fit.beta, fit.weights);
   const inside = (lo: number, hi: number, errs: number[]): number => {
     let count = 0;
     for (const e of errs) if (e >= lo && e <= hi) count++;
@@ -691,7 +661,12 @@ export function validateValue(comps: CompFeat[]): ValueValidation {
       loo_within_3x: round4(within3x(fullLoo)),
     },
     slope: round4(fit.beta[1]!), chains_coef: round4(fit.beta[2]!), intercept: round4(fit.beta[0]!),
-    n_comps: comps.length,
+    n_comps: comps.length, estimator, coef_se: coefSe.map(round4),
+    slug_hash_miss: shipped.slug_hash_miss,
+    huber: {
+      loo_miss: huberRow.loo_miss, walkfwd_miss: huberRow.walkfwd_miss,
+      expand_miss: huberRow.expand_miss, cv_miss: huberRow.cv_miss, slug_hash_miss: huberRow.slug_hash_miss,
+    },
     // The comps themselves, so the page can draw the fitted curve and refit
     // the same OLS in the browser: the shipped coefficients are checkable
     // from the page, not merely stated by it.
@@ -703,9 +678,9 @@ export function validateValue(comps: CompFeat[]): ValueValidation {
 /* Odds model: how likely is a token, given the peers' record          */
 /* ------------------------------------------------------------------ */
 
-export const ODDS_SHRINK = 30;
-export const ODDS_RIDGE = 0.3;
-export const ODDS_TERMS = ['b1', 'b2', 'b3', 'ltvl_c', 'growth', 'sibling', 'parent'];
+export const ODDS_SHRINK = 10;
+export const ODDS_RIDGE = 0.05;
+export const ODDS_TERMS = ['b1', 'b2', 'b3', 'ltvl_c', 'growth', 'sibling', 'parent', 'lchains'];
 
 export interface PeerFeat {
   slug: string; name: string; category: string; y: number; band: number;
@@ -713,12 +688,7 @@ export interface PeerFeat {
   listed_at: string; age_days: number; tvl_usd: number;
 }
 
-function ageBand(age: number): number {
-  if (age < 365) return 0;
-  if (age < 730) return 1;
-  if (age < 1095) return 2;
-  return 3;
-}
+function ageBand(age: number): number { return CORE.ageBand(age); }
 
 /** Dated peers: every protocol with a listing date that the board could
  *  rank, plus every dated protocol that already records a token — the full
@@ -744,8 +714,8 @@ export function datedPeers(protocols: SnapshotProtocol[], asOf: string): PeerFea
 }
 
 /** Category offset for the odds: the category's token rate, shrunk toward
- *  the peers' base rate (shrink 30), expressed as a logit offset. The
- *  shrink was chosen on the held-out folds, not on the full fit. */
+ *  the peers' base rate (shrink 10), expressed as a logit offset. Shrink
+ *  and ridge were selected on the held-out court below (see validateOdds). */
 export function oddsCategoryOffset(train: PeerFeat[], shrink = ODDS_SHRINK): (f: PeerFeat) => number {
   let total = 0;
   for (const f of train) total += f.y;
@@ -815,12 +785,13 @@ export function oddsForWithKin(p: SnapshotProtocol, asOf: string, fit: OddsFit, 
   return oddsPredict(fit, f);
 }
 
-export interface OddsCourtRow { term: string; loo_brier: number; loo_auc: number; walkfwd_brier: number; walkfwd_auc: number; cv_brier: number; cv_auc: number; verdict: string; }
+export interface OddsCourtRow { term: string; loo_brier: number; loo_auc: number; walkfwd_brier: number; walkfwd_auc: number; cv_brier: number; cv_auc: number; slug_hash_brier: number; slug_hash_auc: number; verdict: string; }
 export interface OddsValidation {
   court: OddsCourtRow[];
   loo_brier: number; loo_auc: number; loo_accuracy: number; walkfwd_brier: number; walkfwd_auc: number;
   cv_brier: number; cv_auc: number; peer_count: number; token_count: number; base_rate: number;
-  beta: number[]; category_offsets: Record<string, number>;
+  beta: number[]; coef_se: number[]; slug_hash_brier: number; slug_hash_auc: number;
+  category_offsets: Record<string, number>;
   cohorts: { band: string; peers: number; record_rate: number }[];
   calibration: { predicted: number; actual: number; count: number }[];
   loo_pred: number[];
@@ -834,7 +805,7 @@ function oddsLogitFor(f: PeerFeat, terms: string[], beta: number[], off: (f: Pee
   return 1 / (1 + Math.exp(-clipped));
 }
 
-function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeboKin = false): { looBrier: number; looAuc: number; looAcc: number; wfBrier: number; wfAuc: number; looPred: number[]; cvBrier: number; cvAuc: number } {
+function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeboKin = false, shrink = ODDS_SHRINK, ridge = ODDS_RIDGE): { looBrier: number; looAuc: number; looAcc: number; wfBrier: number; wfAuc: number; looPred: number[]; cvBrier: number; cvAuc: number; slugBrier: number; slugAuc: number } {
   // Placebo: shuffle the kinship columns once, up front, so every held-out
   // test — leave-one-out, walk-forward, repeated five-fold — sees the shuffled version.
   let evalPeers = peers;
@@ -849,8 +820,8 @@ function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeb
   const looPred: number[] = [];
   for (let i = 0; i < bySlug.length; i++) {
     const train = bySlug.filter((_, j) => j !== i);
-    const off = useOffset ? oddsCategoryOffset(train) : () => 0;
-    const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ODDS_RIDGE);
+    const off = useOffset ? oddsCategoryOffset(train, shrink) : () => 0;
+    const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ridge);
     looPred.push(oddsLogitFor(bySlug[i]!, terms, beta, off));
   }
   const dated = bySlug.slice().sort((a, b) => (a.listed_at < b.listed_at ? -1 : 1));
@@ -861,8 +832,8 @@ function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeb
     const k = Math.floor(n * cutf);
     const train = dated.slice(0, k);
     const test = cutf < 0.8 ? dated.slice(k, k + Math.floor(n * 0.2)) : dated.slice(k);
-    const off = useOffset ? oddsCategoryOffset(train) : () => 0;
-    const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ODDS_RIDGE);
+    const off = useOffset ? oddsCategoryOffset(train, shrink) : () => 0;
+    const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ridge);
     for (const f of test) {
       wfPred.push(oddsLogitFor(f, terms, beta, off));
       wfY.push(f.y);
@@ -877,12 +848,25 @@ function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeb
       const testIdx = new Set(order.filter((_, i) => i % 5 === fold));
       const train = evalPeers.filter((_, i) => !testIdx.has(i));
       const test = evalPeers.filter((_, i) => testIdx.has(i));
-      const off = useOffset ? oddsCategoryOffset(train) : () => 0;
-      const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ODDS_RIDGE);
+      const off = useOffset ? oddsCategoryOffset(train, shrink) : () => 0;
+      const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ridge);
       for (const f of test) {
         cvPred.push(oddsLogitFor(f, terms, beta, off));
         cvY.push(f.y);
       }
+    }
+  }
+  // Slug-hash five-fold out-of-fold: category offset (the encoding) is fitted
+  // on the other four folds only, so no peer's own label leaks into its score.
+  const slugPred: number[] = [];
+  const slugY: number[] = [];
+  for (let fold = 0; fold < 5; fold++) {
+    const train = evalPeers.filter((f) => CORE.slugFold(f.slug, 5) !== fold);
+    const off = useOffset ? oddsCategoryOffset(train, shrink) : () => 0;
+    const beta = logitFit(train.map((x) => oddsDesign(x, terms)), train.map((x) => x.y), train.map(off), ridge);
+    for (const f of evalPeers.filter((x) => CORE.slugFold(x.slug, 5) === fold)) {
+      slugPred.push(oddsLogitFor(f, terms, beta, off));
+      slugY.push(f.y);
     }
   }
   let correct = 0;
@@ -894,6 +878,7 @@ function oddsEval(peers: PeerFeat[], terms: string[], useOffset: boolean, placeb
     looAcc: correct / y.length,
     wfBrier: brier(wfY, wfPred), wfAuc: auc(wfY, wfPred), looPred,
     cvBrier: brier(cvY, cvPred), cvAuc: auc(cvY, cvPred),
+    slugBrier: brier(slugY, slugPred), slugAuc: auc(slugY, slugPred),
   };
 }
 
@@ -902,27 +887,58 @@ export function validateOdds(peers: PeerFeat[]): OddsValidation {
   for (const f of peers) tokenTotal += f.y;
   const baseRate = tokenTotal / peers.length;
   const basePred = peers.map(() => baseRate);
-  const courtRow = (term: string, terms: string[], useOff: boolean, verdict: string, placebo = false): OddsCourtRow => {
-    const e = oddsEval(peers, terms, useOff, placebo);
+  const courtRow = (term: string, terms: string[], useOff: boolean, verdict: string, placebo = false, shrink = ODDS_SHRINK, ridge = ODDS_RIDGE): OddsCourtRow => {
+    const e = oddsEval(peers, terms, useOff, placebo, shrink, ridge);
     return {
       term, loo_brier: round4(e.looBrier), loo_auc: round4(e.looAuc),
       walkfwd_brier: round4(e.wfBrier), walkfwd_auc: round4(e.wfAuc),
-      cv_brier: round4(e.cvBrier), cv_auc: round4(e.cvAuc), verdict,
+      cv_brier: round4(e.cvBrier), cv_auc: round4(e.cvAuc),
+      slug_hash_brier: round4(e.slugBrier), slug_hash_auc: round4(e.slugAuc), verdict,
     };
   };
+  // Base-rate baseline computed per held-out definition: each test fold is
+  // scored at its own train fold's token rate, never the full-sample rate.
+  const baseFor = (train: PeerFeat[], test: PeerFeat[]): number[] => test.map(() => train.reduce((a, f) => a + f.y, 0) / train.length);
+  const bySlugB = peers.slice().sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const baseLoo = bySlugB.map((f, i) => baseFor(bySlugB.filter((_, j) => j !== i), [f])[0]!);
+  const datedB = bySlugB.slice().sort((a, b) => (a.listed_at < b.listed_at ? -1 : 1));
+  const baseWfP: number[] = []; const baseWfY: number[] = [];
+  for (const cutf of [0.6, 0.8]) {
+    const k = Math.floor(datedB.length * cutf);
+    const test = cutf < 0.8 ? datedB.slice(k, k + Math.floor(datedB.length * 0.2)) : datedB.slice(k);
+    baseWfP.push(...baseFor(datedB.slice(0, k), test)); baseWfY.push(...test.map((f) => f.y));
+  }
+  const baseRand = mulberry32(20261114); const baseCvP: number[] = []; const baseCvY: number[] = [];
+  for (let rep = 0; rep < 10; rep++) {
+    const order = shuffleCopy(peers.map((_, i) => i), baseRand);
+    for (let fold = 0; fold < 5; fold++) {
+      const ti = new Set(order.filter((_, i) => i % 5 === fold));
+      const test = peers.filter((_, i) => ti.has(i));
+      baseCvP.push(...baseFor(peers.filter((_, i) => !ti.has(i)), test)); baseCvY.push(...test.map((f) => f.y));
+    }
+  }
+  const baseSlugP: number[] = []; const baseSlugY: number[] = [];
+  for (let fold = 0; fold < 5; fold++) {
+    const test = peers.filter((f) => CORE.slugFold(f.slug, 5) === fold);
+    baseSlugP.push(...baseFor(peers.filter((f) => CORE.slugFold(f.slug, 5) !== fold), test));
+    baseSlugY.push(...test.map((f) => f.y));
+  }
   const court: OddsCourtRow[] = [
     {
-      term: 'Peer base rate', loo_brier: round4(brier(peers.map((f) => f.y), basePred)), loo_auc: 0.5,
-      walkfwd_brier: round4(brier(peers.map((f) => f.y), basePred)), walkfwd_auc: 0.5,
-      cv_brier: round4(brier(peers.map((f) => f.y), basePred)), cv_auc: 0.5, verdict: 'baseline',
+      term: 'Peer base rate (train-fold rate)', loo_brier: round4(brier(bySlugB.map((f) => f.y), baseLoo)), loo_auc: 0.5,
+      walkfwd_brier: round4(brier(baseWfY, baseWfP)), walkfwd_auc: 0.5,
+      cv_brier: round4(brier(baseCvY, baseCvP)), cv_auc: 0.5,
+      slug_hash_brier: round4(brier(baseSlugY, baseSlugP)), slug_hash_auc: 0.5, verdict: 'baseline',
     },
     courtRow('Age band alone', ['b1', 'b2', 'b3'], false, 'kept'),
     courtRow('+ Log size', ['b1', 'b2', 'b3', 'ltvl_c'], false, 'kept'),
     courtRow('+ Seven-day growth', ['b1', 'b2', 'b3', 'ltvl_c', 'growth'], false, 'kept'),
     courtRow('+ Shrunk category offset', ['b1', 'b2', 'b3', 'ltvl_c', 'growth'], true, 'kept'),
     courtRow('+ Namesake sibling token', ['b1', 'b2', 'b3', 'ltvl_c', 'growth', 'sibling'], true, 'kept'),
-    courtRow('+ Parent token — shipped spec', ODDS_TERMS, true, 'kept'),
-    courtRow('+ Chain count on top', [...ODDS_TERMS, 'lchains'], true, 'tested, not kept'),
+    courtRow('+ Parent token', ODDS_TERMS.slice(0, -1), true, 'kept'),
+    courtRow('+ Chain count — shipped spec', ODDS_TERMS, true, 'kept'),
+    courtRow('Previous config: no chains, shrink 30, ridge 0.3', ODDS_TERMS.slice(0, -1), true, 'tested, not kept', false, 30, 0.3),
+    courtRow('Shrink 5, ridge 0.1, with chains', ODDS_TERMS, true, 'tested, not kept', false, 5, 0.1),
     courtRow('Placebo: kinship shuffled', ODDS_TERMS, true, 'rejected', true),
   ];
   const full = oddsEval(peers, ODDS_TERMS, true);
@@ -963,7 +979,10 @@ export function validateOdds(peers: PeerFeat[]): OddsValidation {
     walkfwd_brier: round4(full.wfBrier), walkfwd_auc: round4(full.wfAuc),
     cv_brier: round4(full.cvBrier), cv_auc: round4(full.cvAuc),
     peer_count: peers.length, token_count: tokenTotal, base_rate: round4(baseRate),
-    beta: fit.beta.map(round4), category_offsets: offsets, cohorts, calibration,
+    beta: fit.beta.map(round4),
+    coef_se: CORE.logitCoefErrors(peers.map((f) => oddsDesign(f, ODDS_TERMS)), peers.map((f) => f.y), peers.map(fit.offset), fit.beta, ODDS_RIDGE).map(round4),
+    slug_hash_brier: round4(full.slugBrier), slug_hash_auc: round4(full.slugAuc),
+    category_offsets: offsets, cohorts, calibration,
     loo_pred: full.looPred.map(round4),
   };
 }
@@ -987,13 +1006,10 @@ export function farmEconomics(impliedUsd: number, tvlUsd: number, feePerTx: numb
   const deposit = depositUsd === undefined ? planDepositUsd(tvlUsd) : depositUsd;
   const share = dropShare === undefined ? PLAN.drop_share : dropShare;
   const weeks = horizonWeeks === undefined ? PLAN.horizon_weeks : horizonWeeks;
-  const slice = (impliedUsd * share * deposit) / (tvlUsd + deposit);
-  const fees = PLAN.tx_count * feePerTx;
-  const net = slice - fees;
-  const carry = (deposit * PLAN.tbill_rate * weeks * 7) / 365;
-  const netAfterCarry = net - carry;
-  const perHour = net / PLAN.hands_on_hours;
-  const verdict = net > carry && perHour >= PLAN.farm_hourly_floor_usd ? 'FARM NOW' : net > 0 ? 'MARGINAL' : 'SKIP';
+  const priced = CORE.farmPrice(impliedUsd, tvlUsd, feePerTx, deposit, share, weeks, PLAN.tbill_rate);
+  const slice = priced.slice;
+  const fees = priced.fees;
+  const carry = priced.carry;
   const breakDrop = slice > 0 ? (share * (fees + carry)) / slice : 1;
   const breakOdds = slice > 0 ? Math.min(9.99, (odds * (fees + carry)) / slice) : 9.99;
   const paysFrom = impliedUsd > 0
@@ -1001,8 +1017,8 @@ export function farmEconomics(impliedUsd: number, tvlUsd: number, feePerTx: numb
     : 0;
   return {
     deposit_usd: deposit, drop_share: share, modelled_drop_usd: round2(slice), fees_usd: round2(fees),
-    net_of_fees_usd: round2(net), tbill_usd: round2(carry), net_after_tbill_usd: round2(netAfterCarry),
-    net_per_hour_usd: round2(perHour), verdict, breakeven_drop_share: round4(Math.min(9.99, breakDrop)),
+    net_of_fees_usd: round2(priced.net), tbill_usd: round2(carry), net_after_tbill_usd: round2(priced.netAfterCarry),
+    net_per_hour_usd: round2(priced.perHour), verdict: priced.verdict, breakeven_drop_share: round4(Math.min(9.99, breakDrop)),
     breakeven_odds: round4(breakOdds), pays_from_ticket_usd: paysFrom,
     cheapest_chain: chain, fee_per_tx_usd: feePerTx,
   };
@@ -1026,8 +1042,10 @@ export function sensitivityGrid(impliedUsd: number, tvlUsd: number, feePerTx: nu
 
 export interface FarmStep { when: string; text: string; cost: string; time: string; tx: number; }
 
-export function stepText(step: FarmStep): string {
-  let s = step.when + ' — ' + step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
+export function stepText(step: FarmStep, feePerTx = 0): string {
+  const gas = CORE.stepGas(step.tx, feePerTx);
+  let s = step.when + ' — ' + step.text + ' Cost: ' + step.cost + '. Gas: ' + step.tx + ' tx'
+    + (feePerTx > 0 ? ' × $' + feePerTx.toFixed(2) + ' = $' + gas.toFixed(2) : '') + '. Time: ' + step.time + '.';
   if (s.length > 600) s = s.slice(0, 596) + '...';
   if (s.length < 20) s = s + ' Keep the position open and re-check the protocol page each week.';
   return s;
@@ -1189,13 +1207,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const watch = new Set(snapshot.watchlist);
   const comps = pricedComps(snapshot.protocols, snapshot.as_of);
   const peers = datedPeers(snapshot.protocols, snapshot.as_of);
-  const valueFit = fitValue(comps, 'lchains');
-  const oddsFit = fitOdds(peers);
   const valueVal = validateValue(comps);
   const oddsVal = validateOdds(peers);
+  const valueFit = fitValue(comps, 'lchains', true, valueVal.estimator);
+  const oddsFit = fitOdds(peers);
 
   const looPredBySlug = new Map<string, number>();
-  const looErrs = valueLooErrors(comps, 'lchains');
+  const looErrs = valueLooErrors(comps, 'lchains', undefined, true, valueVal.estimator);
   comps.forEach((c, i) => looPredBySlug.set(c.slug, Math.exp(c.lmcap - looErrs[i]!)));
 
   const weeklyChanges: number[] = [];
@@ -1225,7 +1243,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     for (let i = 0; i < comps.length; i++) compSample.push(comps[Math.floor(bootRand() * comps.length)]!);
     const peerSample: PeerFeat[] = [];
     for (let i = 0; i < peers.length; i++) peerSample.push(peers[Math.floor(bootRand() * peers.length)]!);
-    const vFit = fitValue(compSample, 'lchains');
+    const vFit = fitValue(compSample, 'lchains', true, valueVal.estimator);
     const oFit = fitOdds(peerSample);
     const boot = scored.map((s) => ({
       slug: s.p.slug,
@@ -1315,7 +1333,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       },
       farm: econ, sensitivity: sensitivityGrid(s.implied, p.tvl_usd, cheapest.fee),
       exit_tvl_usd: exitTvl, exit_drop_pct: round4(exitDropPct),
-      comparables: near, farm_steps: plan.map(stepText),
+      comparables: near, farm_steps: plan.map((step) => stepText(step, cheapest.fee)),
     };
   });
 
@@ -1333,11 +1351,20 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     if (watch.has(r.slug)) rankedWatch++;
     else rankedEarly++;
   }
+  // Granular audit: every one of the 758 sits in exactly one bucket —
+  // ranked, or set aside for one named reason, counted from the snapshot.
   const audit: Record<string, number> = {
     total: snapshot.protocols.length, ranked: board.length,
     watchlist: rankedWatch, early: rankedEarly,
-    token: tokenCount, pre_token: preTokenCount, set_aside: setAsideCount,
+    token: tokenCount, set_aside: setAsideCount,
   };
+  const rankedSlugs = new Set(board.map((r) => r.slug));
+  for (const p of snapshot.protocols) {
+    if (rankedSlugs.has(p.slug)) continue;
+    const reason = setAsideReason(p, versioned) || 'not rankable';
+    const key = 'aside_' + reason.replace(/[^a-z]+/g, '_');
+    audit[key] = (audit[key] || 0) + 1;
+  }
   const neverRanked = snapshot.protocols
     .filter((p) => !isRankable(p, versioned) && isPreToken(p))
     .sort((a, b) => b.tvl_usd - a.tvl_usd)
