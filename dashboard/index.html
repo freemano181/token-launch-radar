@@ -3,16 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <a class="skip" href="#board">Skip to the board</a>
 <header class="top">
-  <div class="brand"><span class="dot"></span><div><h1>TOKEN LAUNCH RADAR</h1><p class="sub">Which pre-token protocol is worth farming next — and what to do about it.</p></div></div>
-  <div class="stats" id="stats"></div>
+  <div class="brand"><span class="dot"></span><h1>TOKEN LAUNCH RADAR</h1><p class="sub">Pre-token protocols, ranked by what a launch would be worth.</p></div>
+  <div class="mast-meta" id="mast-meta"></div>
 </header>
+<section class="hero">
+  <div>
+    <h2 id="hero-line">Which protocols are worth farming <em>before</em> the token exists?</h2>
+    <p id="hero-sub">Every number re-derived in your browser from the fitted model.</p>
+  </div>
+  <div class="stats" id="stats"></div>
+</section>
 <div class="integrity" id="integrity"></div>
+<div class="vbar" id="vbar" aria-label="Farm verdict distribution"></div>
 <nav class="tabs" id="tabs" aria-label="Views">
   <button data-tab="board" class="on">Board</button>
   <button data-tab="detail">Detail</button>
