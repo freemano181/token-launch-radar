@@ -30,13 +30,13 @@
   <button data-tab="sandbox">Farm sandbox</button>
 </nav>
 <section class="filters" id="filters">
-  <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search protocols">
+  <input id="q" type="search" placeholder="Search name/slug" aria-label="Search protocols">
   <select id="fcat" aria-label="Category"><option value="all">All categories</option></select>
   <select id="fchain" aria-label="Chain"><option value="all">All chains</option></select>
-  <select id="ftier" aria-label="Tier"><option value="all">Watchlist + early</option><option value="watchlist">Watchlist only</option><option value="early">Early only</option></select>
+  <select id="ftier" aria-label="Tier"><option value="all">Watch + early</option><option value="watchlist">Watchlist only</option><option value="early">Early only</option></select>
   <select id="fverdict" aria-label="Farm verdict"><option value="all">Any verdict</option><option>FARM NOW</option><option>MARGINAL</option><option>SKIP</option></select>
-  <label class="check"><input type="checkbox" id="fwatch"> Watchlist only</label>
-  <span class="wi" id="wi"><label>What-if drop <input type="range" id="widrop" min="1" max="20" step="0.5" value="7.5"><output id="widrop-o">7.5%</output></label><label>Horizon <input type="range" id="wiweeks" min="4" max="26" step="1" value="12"><output id="wiweeks-o">12 wks</output></label><span class="wi-count" id="wicount"></span></span>
+  <label class="check"><input type="checkbox" id="fwatch"> Watch</label>
+  <span class="wi" id="wi"><label>What-if <input type="range" id="widrop" min="1" max="20" step="0.5" value="7.5"><output id="widrop-o">7.5%</output></label><label>Horizon <input type="range" id="wiweeks" min="4" max="26" step="1" value="12"><output id="wiweeks-o">12 wks</output></label><span class="wi-count" id="wicount"></span></span>
   <span class="exp" id="exp"><button id="exp-csv" type="button">Export CSV</button><button id="exp-json" type="button">Export JSON</button></span>
   <span class="count" id="count"></span>
 </section>
