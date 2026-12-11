@@ -678,6 +678,13 @@ export function validateValue(comps: CompFeat[]): ValueValidation {
 /* Odds model: how likely is a token, given the peers' record          */
 /* ------------------------------------------------------------------ */
 
+/** Odds are record-to-date, not a fixed-horizon forecast: the label is
+ *  whether a dated peer records a token by the snapshot, so no
+ *  "12-month odds" claim is made. The fitted 7-day growth coefficient
+ *  is negative conditional on age band, size, category and kinship —
+ *  a recent TVL spike marks a late, crowded entrant in this record,
+ *  not a launch signal; it is kept only because the held-out court
+ *  improves with it, and it is not a causal claim. */
 export const ODDS_SHRINK = 30;
 export const ODDS_RIDGE = 0.3;
 export const ODDS_TERMS = ['b1', 'b2', 'b3', 'ltvl_c', 'growth', 'sibling', 'parent'];
@@ -768,7 +775,7 @@ export function oddsPredict(fit: OddsFit, f: PeerFeat): number {
   return 1 / (1 + Math.exp(-clipped));
 }
 
-/** Token odds for a protocol that records no token, from its own snapshot record. */
+/** Record odds (to date) for a protocol that records no token, from its own snapshot record. */
 export function oddsFor(p: SnapshotProtocol, asOf: string, fit: OddsFit, protocols: SnapshotProtocol[]): number {
   return oddsForWithKin(p, asOf, fit, kinshipInfo(p, protocols));
 }
@@ -1120,15 +1127,34 @@ export function farmPlan(p: SnapshotProtocol, econ: FarmEconomics, exitTvlUsd: n
   const fee = cheapest.fee;
   const act = actionForCategory(p, econ.deposit_usd, chain);
   const dep = econ.deposit_usd;
+  const cat = p.category || 'Uncategorised';
+  const tvl = moneyFmt(p.tvl_usd);
+  const chg = p.change_7d === null ? '7d change unrecorded' : '7d TVL ' + (p.change_7d >= 0 ? '+' : '') + p.change_7d.toFixed(2) + '%';
+  const listed = p.listed_at ? 'listed ' + p.listed_at : 'no listing date in snapshot';
+  const chains = p.chains.length + (p.chains.length === 1 ? ' chain' : ' chains') + ' (' + p.chains.slice(0, 3).join(', ') + (p.chains.length > 3 ? ', …' : '') + ')';
+  const weeklyByCat = /lend|cdp|collateral/i.test(cat) ? 'top up the supply by $25 and re-check the health factor'
+    : /dex|yield|leveraged farm|liquidity/i.test(cat) ? 'add $25 to the same pool and confirm the position is still in range'
+    : /derivative|basis|option/i.test(cat) ? 'roll or resize the hedged position by $25 and re-check liquidation distance'
+    : /rwa|curator|allocator|vault|risk/i.test(cat) ? 'add $25 to the same vault/asset and read the latest allocation or backing note'
+    : /staking|restak/i.test(cat) ? 'stake another $25 and confirm the receipt balance grew'
+    : /prediction/i.test(cat) ? 'take one more $25 position settling inside the window'
+    : /stable|dual-token|anchor|decentralized btc/i.test(cat) ? 'mint/deposit another $25 and check the peg against $1.00'
+    : 'do one $25 qualifying action in the core product';
+  const unwindByCat = /lend|cdp|collateral/i.test(cat) ? 'repay any borrow first, then withdraw the supply'
+    : /dex|yield|leveraged farm|liquidity/i.test(cat) ? 'remove the liquidity and swap back to USDC'
+    : /derivative|basis|option/i.test(cat) ? 'close the position and withdraw the margin'
+    : /staking|restak/i.test(cat) ? 'start unstaking early enough for the unlock period, then withdraw'
+    : /rwa|curator|allocator|vault|risk/i.test(cat) ? 'redeem the vault/asset shares and confirm settlement'
+    : 'unwind the core position in reverse order';
   return [
-    { when: 'Day 1', text: 'Set up a fresh wallet that holds only the funds you plan to farm on ' + p.name + ', and keep its seed phrase offline — never in a screenshot or a chat.', cost: '~$' + fee.toFixed(2) + ' gas for the first transaction', time: '10 min', tx: 1 },
-    { when: 'Day 1', text: 'Find ' + p.name + ' on its DefiLlama page (slug ' + p.slug + ') and follow only the official app link from there; bookmark it and never click a link sent by DM.', cost: '$0', time: '5 min', tx: 0 },
-    { when: 'Day 1', text: 'Fund the wallet with the plan deposit of ' + moneyFmt(dep) + ' plus a $3 gas buffer on ' + chain + ', the protocol\u2019s cheapest chain.', cost: moneyFmt(dep) + ' + ~$' + fee.toFixed(2) + ' gas', time: '5 min', tx: 1 },
+    { when: 'Day 1', text: 'Set up a fresh ' + chain + ' wallet only for ' + p.name + ' (' + cat + ', TVL ' + tvl + ', ' + chg + '); keep its seed phrase offline, never in a screenshot or chat.', cost: '~$' + fee.toFixed(2) + ' gas for the first transaction', time: '10 min', tx: 1 },
+    { when: 'Day 1', text: 'Find ' + p.name + ' on DefiLlama (slug ' + p.slug + ', ' + listed + ', ' + chains + '); follow only its official app link, bookmark the ' + cat + ' surface, never a DM link.', cost: '$0', time: '5 min', tx: 0 },
+    { when: 'Day 1', text: 'Fund the wallet with ' + moneyFmt(dep) + ' plus a $3 gas buffer on ' + chain + ' — cheapest of its ' + chains + ' at ~$' + fee.toFixed(2) + '/tx; deposit = min(0.02% of TVL, $10k) = ' + (dep / Math.max(1, p.tvl_usd) * 100).toFixed(3) + '% of its ' + tvl + ' TVL.', cost: moneyFmt(dep) + ' + ~$' + fee.toFixed(2) + ' gas', time: '5 min', tx: 1 },
     { when: 'Day 1', text: act.verb + ' Start with a $100 test, and move the full ' + moneyFmt(dep) + ' in only after the test lands cleanly.', cost: moneyFmt(dep) + ' at risk + ~$' + fee.toFixed(2) + ' gas', time: '15 min', tx: 2 },
-    { when: 'Weekly ×12', text: 'Do one qualifying action every week for 12 weeks — a small top-up, swap, borrow or vote — always from the same wallet, so the activity reads as one farmer.', cost: '~$' + fee.toFixed(2) + ' gas a week', time: '10 min a week', tx: 12 },
+    { when: 'Weekly ×12', text: 'Every week for 12 weeks, from the same wallet: ' + weeklyByCat + ' on ' + p.name + ' (' + chain + '), so the ' + cat + ' activity reads as one farmer, not twelve wallets.', cost: '~$' + fee.toFixed(2) + ' gas a week', time: '10 min a week', tx: 12 },
     { when: 'Weekly', text: 'In the same weekly 10 minutes, do the risk check: ' + act.risk + ' Exit trigger: stop adding if TVL falls below ' + moneyFmt(exitTvlUsd) + ' — a 5th-percentile weekly drop of ' + exitDropPct.toFixed(1) + '%.', cost: '$0 to check', time: 'included in step 5', tx: 0 },
-    { when: 'Weekly', text: 'Also in the same weekly 10 minutes, open ' + p.name + '\u2019s own points or rewards page and claim only through links the protocol itself publishes; never pay to claim.', cost: '$0 to check', time: 'included in step 5', tx: 0 },
-    { when: 'Week 12', text: 'Write down the wallet, the dates, the amounts and every transaction hash, then unwind in reverse order and move the funds back to cold storage.', cost: '~$' + fee.toFixed(2) + ' exit gas', time: '10 min', tx: 1 },
+    { when: 'Weekly', text: 'Also weekly, open ' + p.name + '\u2019s own points/rewards page for the ' + chain + ' position and screenshot the balance; claim only via links it publishes, never pay to claim.', cost: '$0 to check', time: 'included in step 5', tx: 0 },
+    { when: 'Week 12', text: 'Record wallet, dates, amounts and hashes for the ' + cat + ' position, then ' + unwindByCat + ' on ' + chain + ' and move funds to cold storage.', cost: '~$' + fee.toFixed(2) + ' exit gas', time: '10 min', tx: 1 },
   ];
 }
 
